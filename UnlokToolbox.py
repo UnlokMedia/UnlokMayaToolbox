@@ -33450,6 +33450,14 @@ DEBRIS_DEFAULTS = {
     "jungle_size": 0.45, "jungle_cluster": 3, "jungle_shape": "Mixed", "jungle_green": 0.5, "jungle_tear": 0.4,
     "specks": 0.0, "speck_size": 0.004, "speck_dirt": 0.4, "speck_cluster": 4, "speck_spread": 0.012, "drape": 0.5,
     "bend_size": 0.0, "on_moss": False, "on_layers": False, "curves": False,
+    # Dust (the user, 2026-12-22: "small scale dust, hairs, fibres, plenty of control"): amounts 0 here, so
+    # older Debris groups build exactly as before
+    "dust": 0.0, "dust_size": 0.0012, "dust_dark": 0.35, "dust_spread": 0.03, "hairs": 0.0, "hair_length": 0.04,
+    "hair_width": 0.0003, "hair_curl": 0.6, "hair_kink": 0.2, "hair_light": 0.3, "fibres": 0.0,
+    "fibre_length": 0.012, "fibre_width": 0.0005, "fibre_curl": 1.0, "dust_clump": 0.0, "dust_clump_size": 0.15,
+    # Custom meshes (copies of the user's own meshes): copies per square metre 0 here
+    "meshes": 0.0, "mesh_scale": 1.0, "mesh_scale_var": 0.3, "mesh_spin": 1.0, "mesh_tilt": 10.0,
+    "mesh_align": 0.7, "mesh_sink": 0.05, "mesh_gap": 0.5,
     "detail": "Normal", "seed": 1, "udim": 1001, "stacks": 1, "stack_layout": "UDIM tiles"}
 # Height fade (the user: "moss and ivy growing up columns from the bottom fading out towards the top"): every
 # kind thins out with height on each object, From base (densest at its foot) or From top; the fade's height is
@@ -39516,8 +39524,11 @@ DEBRIS_FIELD_R = 0.06  # metres: the coverage field's scale (moss's default clum
 LEAF_DROP_SAMPLES = tuple((x, f) for f in (-0.4, -0.07, 0.27, 0.6) for x in (-0.3, 0.0, 0.3))  # leaf lengths, to its edges
 DEBRIS_PILE_LEAVES = 400  # most leaves in one round pile (a drift along a crease: twice that)
 # grass, leaves, piles, tufts, big leaves, specks, stray grass blades, chaff
-DEBRIS_GATHER = {1: 0.5, 2: 1.5, 3: 3.0, 4: 1.0, 5: 2.0, 6: 0.6, 7: 0.3, 8: 0.6}
-# crowd into creases
+DEBRIS_GATHER = {1: 0.5, 2: 1.5, 3: 3.0, 4: 1.0, 5: 2.0, 6: 0.6, 7: 0.3, 8: 0.6, 9: 1.2, 10: 1.0, 11: 1.0,
+                 12: 0.6}
+# crowd into creases (then dust, hairs, fibres, custom meshes)
+DUST_SEGS = {"Proxy": 4, "Normal": 10, "High": 16, "Hero": 24}  # a hair's / fibre's segments (more when curly)
+DUST_PER_SPOT = 6  # dust specks round each spot (Dust / m2 counts specks, not spots)
 # Big jungle leaves (the user, 2026-11-04: "instead of piles of small leaves ... large jungle leaves, like one or
 # two or three of them at a time ... the size of a whole small leaf pile"). Detail: blade rows, columns, frond
 # leaflet rows.
@@ -40274,6 +40285,9 @@ class _DebrisBuild(object):
         self.G, self.L, self.T = _mi_mesh(), _mi_mesh(), _mi_mesh()
         self.J, self.JD = _mi_mesh(), _mi_mesh()  # big leaves: green, dry
         self.DT = _mi_mesh()  # specks: dirt flakes (the moss specks are self.md.S)
+        self.DU, self.DK = _mi_mesh(), _mi_mesh()  # dust specks: light, dark (grime)
+        self.HD, self.HL, self.FB = _mi_mesh(), _mi_mesh(), _mi_mesh()  # hairs dark, light; fibres
+        self.dust_clumps = {}  # Clumping: cell -> (centre, normal) or None
         ms = dict(MOSS_DEFAULTS)
         ms.update({"detail": detail, "mess": self.mess, "seed": self.seed, "stacks": self.stacks,
                    "stack_layout": s["stack_layout"], "strand_length": float(s["speck_size"])})
@@ -40283,7 +40297,7 @@ class _DebrisBuild(object):
         self.jungle_grid = JUNGLE_DETAIL[detail]
         self.jungle_at = {}  # cell -> [(centre, radius)] of the big leaf clusters so far
         self.counts = {"bunches": 0, "strays": 0, "leaves": 0, "piles": 0, "tufts": 0, "jungle": 0, "specks": 0,
-                       "chaff": 0}
+                       "chaff": 0, "dust": 0, "hairs": 0, "fibres": 0}
         self.clumps = {}  # stray clumps: cell -> (centre, normal, frame, reach, strength, stretch) or None
         self.clump_use = {}  # cell -> strays pulled into it
         self._heap_scatter = None  # Scatter while heaping a clump (None: the layer's own)
@@ -40535,6 +40549,12 @@ class _DebrisBuild(object):
             self._tuft(p, n, r)
         for p, n, r, margin, ci in self._spots(float(s["specks"]), 6):
             self._specks(p, n, r)
+        for p, n, r, margin, ci in self._spots(float(s.get("dust", 0.0)) / DUST_PER_SPOT, 9, 0.15):
+            self._dust(p, n, r)
+        for p, n, r, margin, ci in self._spots(float(s.get("hairs", 0.0)), 10, 0.15):
+            self._hair(p, n, r, ci, False)
+        for p, n, r, margin, ci in self._spots(float(s.get("fibres", 0.0)), 11, 0.15):
+            self._hair(p, n, r, ci, True)
         if self.G[0] and self.s.get("_rest_on"):
             self._grass_over()
         self.capped = self.capped or self.md.capped
@@ -40758,6 +40778,205 @@ class _DebrisBuild(object):
             counts.append(3)
             conn.extend(tri)
             uvi.extend(tri)
+
+    # ---------------------------------------------------------------- dust
+    def _dust_clump(self, p, n):
+        """Clumping (dust_clump; dust bunnies): the nearest clump centre to a
+        point on the surface, (centre, normal, how near 0..1), or None. One
+        clump per cell of Clump size (a 3D grid, so walls and floors get
+        their own), 1 in 4 cells empty, snapped onto the surface; own
+        randoms (seed, cell, 21, 149)."""
+        size = max(0.01, float(self.s.get("dust_clump_size", 0.15))) / self.m
+        fl = math.floor
+        ki, kj, kk = int(fl(p[0] / size)), int(fl(p[1] / size)), int(fl(p[2] / size))
+        best, bd = None, 1e30
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                for dk in (-1, 0, 1):
+                    key = (ki + di, kj + dj, kk + dk)
+                    got = self.dust_clumps.get(key, False)
+                    if got is False:
+                        h = (key[0] * 73856093) ^ (key[1] * 19349663) ^ (key[2] * 83492791)
+                        rc = _rand12(self.seed, h & 0x7fffffff, 21, 149)
+                        got = None
+                        if rc[0] > 0.25:
+                            hit = self.surf.closest(((key[0] + rc[1]) * size, (key[1] + rc[2]) * size,
+                                                     (key[2] + rc[3]) * size))
+                            if hit is not None and hit[0] < 0.75 * size:
+                                got = (hit[1], hit[2])
+                        self.dust_clumps[key] = got
+                    if got is None or _rl_dot(got[1], n) < 0.5:
+                        continue
+                    d = _rl_len(_rl_sub(got[0], p))
+                    if d < bd:
+                        best, bd = got, d
+        if best is None or bd > 1.2 * size:
+            return None
+        return best[0], best[1], 1.0 - bd / (1.2 * size)
+
+    def _dust_pull(self, p, n, r):
+        """A dust speck's / hair's spot drawn in towards its clump (Clumping
+        0 = where it was). Returns (point, normal, pulled 0..1) or None
+        (pulled behind something or into a blocker)."""
+        k = clamp(float(self.s.get("dust_clump", 0.0)), 0.0, 1.0)
+        if k <= 0.0:
+            return p, n, 0.0
+        got = self._dust_clump(p, n)
+        if got is None:
+            return p, n, 0.0
+        c, cn, near = got
+        f = 1.0 - k * (0.72 + 0.25 * near) * (0.75 + 0.25 * r[11])  # nearer ones go in further
+        q = _rl_add(c, _rl_mul(_rl_sub(p, c), f))
+        hit = self.surf.closest(q)
+        if hit is None or _rl_dot(hit[2], n) < 0.3:
+            return p, n, 0.0
+        if self.blocked is not None and self.blocked(hit[1]):
+            return None
+        return hit[1], hit[2], k * (1.0 - f)
+
+    def _dust(self, c, n, r):
+        """Dust (dust per square metre: specks, about DUST_PER_SPOT round each
+        spot within Spread): tiny flat crumbs lying on the surface, Dark of
+        them grime (their own part, dustDark), the rest dustLight. A Proxy
+        crumb is a triangle, else a 4-6 sided flat polygon: a few points
+        each, so thousands stay light."""
+        s = self.s
+        k = 2 + int(r[8] * (2 * DUST_PER_SPOT - 3))  # 2 .. 2 x per spot - 2: about DUST_PER_SPOT on average
+        spread = max(0.0, float(s.get("dust_spread", 0.03))) / self.m
+        dark = clamp(float(s.get("dust_dark", 0.35)), 0.0, 1.0)
+        t1, t2 = _mi_frame(n, r[7] * 6.2832)
+        blocked = self.blocked
+        for i in range(k):
+            rr = _rand12(self.seed, int(r[5] * 1e6) + i, 22, 151)
+            a, d = rr[0] * 6.2832, spread * math.sqrt(rr[1])
+            hit = self.surf.closest(_rl_add(c, _rl_add(_rl_mul(t1, d * math.cos(a)), _rl_mul(t2, d * math.sin(a)))))
+            if hit is None or _rl_dot(hit[2], n) < 0.5:
+                continue
+            got = self._dust_pull(hit[1], hit[2], rr)
+            if got is None or (blocked is not None and blocked(got[0])):
+                continue
+            size = self._size("dust_size", rr[2]) * (0.5 + 0.9 * rr[6] * rr[6])  # mostly small, a few bigger
+            if self._crumb(self.DK if rr[3] < dark else self.DU, got[0], got[1], size, rr):
+                self.counts["dust"] += 1
+
+    def _crumb(self, mesh, p, n, size, r):
+        """A flat jagged crumb (one polygon) lying on the surface, its UVs a disc."""
+        sides = 3 if self.proxy else 4 + int(r[4] * 2.999)
+        if self._full(mesh, sides):
+            return False
+        t1, t2 = _mi_frame(n, r[5] * 6.2832)
+        rad = 0.5 * size
+        aspect = 1.0 + 0.9 * r[9]
+        lift = 0.0001 / self.m + 0.05 * rad
+        stack = min(self.stacks - 1, int(r[10] * self.stacks))
+        pts, counts, conn, us, vs, uvi = mesh
+        b = len(pts)
+        for j in range(sides):
+            a = 6.2832 * (j + 0.4 * (_rand12(self.seed, int(r[7] * 1e6) + j, 23, 157)[0] - 0.5)) / sides
+            jag = 0.55 + 0.45 * _rand12(self.seed, int(r[8] * 1e6) + j, 24, 157)[0]
+            x, y = math.cos(a) * rad * jag * aspect, math.sin(a) * rad * jag
+            pts.append((p[0] + t1[0] * x + t2[0] * y + n[0] * lift, p[1] + t1[1] * x + t2[1] * y + n[1] * lift,
+                        p[2] + t1[2] * x + t2[2] * y + n[2] * lift))
+            u, v = self._uv(0.5 + 0.45 * x / (rad * aspect), 0.5 + 0.45 * y / rad, stack)
+            us.append(u)
+            vs.append(v)
+        counts.append(sides)
+        conn.extend(range(b, b + sides))
+        uvi.extend(range(b, b + sides))
+        return True
+
+    def _hair(self, c, n, r, ci, fibre):
+        """A loose hair (hairs per square metre) or fibre (fibres): a thin
+        flat ribbon lying on the surface, never standing up (a clumped one
+        lies over the others in a low mound) - walked over it
+        by closest point from its middle both ways, turning by Curl (an arc
+        per hair, loops when high; a clumped one tangles more) with a small
+        fast Kink, following the surface over gentle bends and edges, and
+        stopping where the surface turns away or a blocker starts. In a
+        crease it may lie along it. Light of the hairs go in their own part
+        (hairLight, the rest hairDark); fibres in fibreCloth."""
+        s = self.s
+        got = self._dust_pull(c, n, r)
+        if got is None:
+            return
+        c, n, pulled = got
+        if fibre:
+            Lk, wk, curl = "fibre_length", "fibre_width", float(s.get("fibre_curl", 1.0))
+            kink = clamp(float(s.get("hair_kink", 0.2)), 0.0, 1.0) * 0.5 + 0.35  # fibres are always kinked
+        else:
+            Lk, wk, curl = "hair_length", "hair_width", float(s.get("hair_curl", 0.6))
+            kink = clamp(float(s.get("hair_kink", 0.2)), 0.0, 1.0)
+        curl = clamp(curl, 0.0, 3.0) + 1.5 * pulled  # tangled in a clump
+        L = self._size(Lk, r[3])
+        if fibre:
+            L *= 0.4 + 1.2 * r[4]  # fibres: bits, every length
+        width = max(1e-6, float(s.get(wk, 0.0003)) / self.m) * (0.75 + 0.5 * r[6])
+        segs = DUST_SEGS.get(s["detail"], 6) + int(min(3.0, curl) * (2 if not self.proxy else 1))
+        if fibre:
+            segs = max(3, segs - 2)
+        mesh = self.FB if fibre else (self.HL if r[9] < clamp(float(s.get("hair_light", 0.3)), 0.0, 1.0)
+                                      else self.HD)
+        if self._full(mesh, 2 * (segs + 1)):
+            return
+        step = L / segs
+        turn = curl * 3.1416 * (0.3 + 1.0 * r[1]) / segs * (1.0 if r[2] < 0.5 else -1.0)  # an arc, either way
+        a = self._along(n, self._gather(ci), (r[0] * 5.31) % 1.0, 1.0) if ci >= 0 else None
+        t1, t2 = _mi_frame(n, r[7] * 6.2832)
+        d0 = a if a is not None else t1
+        lift = 0.0001 / self.m + 0.5 * width
+        blocked = self.blocked
+        half = segs // 2
+        sides = []
+        for sign, count in ((-1.0, half), (1.0, segs - half)):  # from the middle: back, then forward
+            p, nn, d = c, n, _rl_mul(d0, sign)
+            pts = []
+            for j in range(count):
+                w = _rand12(self.seed, int(r[5] * 1e6) + j * 2 + (sign > 0), 25, 163)
+                bend = 1.0 + 1.3 * math.sin(6.2832 * (r[8] + (0.7 + 0.9 * r[11]) * sign * j / segs))
+                ang = turn * sign * bend + kink * 0.9 * (w[0] - 0.5)  # tighter here, straighter there: no circles
+                d = _mi_rotate(d, nn, ang)
+                hit = self.surf.closest(_rl_add(p, _rl_mul(d, step)))
+                if hit is None or _rl_dot(hit[2], nn) < 0.25:  # round a sharp edge / under: it stops
+                    break
+                if blocked is not None and blocked(hit[1]):
+                    break
+                nd = _rl_sub(hit[1], p)
+                if _rl_len(nd) < 0.2 * step:  # stuck (into a wall's foot)
+                    break
+                p, nn = hit[1], hit[2]
+                d = _rl_norm(_rl_sub(nd, _rl_mul(nn, _rl_dot(nd, nn))), d)
+                pts.append((p, nn))
+            sides.append(pts)
+        spine = list(reversed(sides[0])) + [(c, n)] + sides[1]
+        if len(spine) < 3:
+            return
+        pts, counts, conn, us, vs, uvi = mesh
+        b = len(pts)
+        stack = min(self.stacks - 1, int(r[10] * self.stacks))
+        last = len(spine) - 1
+        # tangled in a clump: up over the others in a low mound, its ends down
+        # (never more than a little of its own length: it lies, it doesn't stand up in a hoop)
+        mound = min(0.06 * pulled * r[8] * float(s.get("dust_clump_size", 0.15)) / self.m, 0.08 * L)
+        for j, (p, nn) in enumerate(spine):
+            q = spine[min(j + 1, last)][0] if j < last else p
+            o = spine[j - 1][0] if j else p
+            t = _rl_norm(_rl_sub(q, o), d0)
+            side = _rl_norm(_rl_cross(t, nn), t1)
+            f = j / float(last)
+            hw = 0.5 * width * (1.0 - 0.55 * abs(2.0 * f - 1.0) ** 3)  # thinner at both ends
+            base = _rl_add(p, _rl_mul(nn, lift + mound * math.sin(math.pi * f)))
+            pts.append(_rl_sub(base, _rl_mul(side, hw)))
+            pts.append(_rl_add(base, _rl_mul(side, hw)))
+            for u in (0.0, 1.0):
+                uu, vv = self._uv(0.02 + 0.06 * u, f, stack)  # a thin column at the left of the tile
+                us.append(uu)
+                vs.append(vv)
+        for j in range(last):
+            q = (b + 2 * j, b + 2 * j + 1, b + 2 * j + 3, b + 2 * j + 2)  # faces the surface's normal
+            counts.append(4)
+            conn.extend(q)
+            uvi.extend(q)
+        self.counts["fibres" if fibre else "hairs"] += 1
 
     # --------------------------------------------------------------- grass
     def _bunch(self, c, n, r, ci=-1):
@@ -41943,8 +42162,10 @@ def debris_build(nodes, s, surf=None, seeds=None, faces=None, draw=None, paint=N
         s["_rest_on"] = rest_on
     surf = surf or _MiSurface(nodes)
     empty = {"grass": _mi_mesh(), "litter": _mi_mesh(), "tufts": _mi_mesh(), "jungle": _mi_mesh(),
-             "jungle_dry": _mi_mesh(), "specks": _mi_mesh(), "dirt": _mi_mesh(), "bunches": 0, "leaves_n": 0,
-             "piles": 0, "tufts_n": 0, "jungle_n": 0, "specks_n": 0, "capped": False}
+             "jungle_dry": _mi_mesh(), "specks": _mi_mesh(), "dirt": _mi_mesh(), "dust": _mi_mesh(),
+             "grime": _mi_mesh(), "hairs": _mi_mesh(), "hairs_light": _mi_mesh(), "fibres": _mi_mesh(),
+             "bunches": 0, "leaves_n": 0, "piles": 0, "tufts_n": 0, "jungle_n": 0, "specks_n": 0, "dust_n": 0,
+             "hairs_n": 0, "fibres_n": 0, "capped": False}
     if not surf.items or (float(s["coverage"]) <= 0.0 and not (paint is not None and paint.top > 0.0)):
         return empty
     if draw is not None:
@@ -41958,7 +42179,9 @@ def debris_build(nodes, s, surf=None, seeds=None, faces=None, draw=None, paint=N
             "strays": b.counts["strays"], "chaff": b.counts["chaff"], "leaves_n": b.counts["leaves"],
             "piles": b.counts["piles"], "tufts_n": b.counts["tufts"],
             "jungle_n": b.counts["jungle"], "specks_n": b.counts["specks"], "capped": b.capped,
-            "contact": dict(b.contact)}
+            "contact": dict(b.contact), "dust": tuple(b.DU), "grime": tuple(b.DK), "hairs": tuple(b.HD),
+            "hairs_light": tuple(b.HL), "fibres": tuple(b.FB), "dust_n": b.counts["dust"],
+            "hairs_n": b.counts["hairs"], "fibres_n": b.counts["fibres"]}
 
 
 def mi_build(kind, nodes, s, seeds=None, faces=None):
@@ -42520,14 +42743,38 @@ SC_TYPES = collections.OrderedDict([
                 "keys": SC_DEBRIS_COMMON + ("specks", "speck_size", "speck_dirt", "speck_cluster", "speck_spread"),
                 "over": {"slope": 90.0, "specks": 40.0, "coverage": 0.8, "crevices": 0.3, "edges": 0.0,
                          "patchiness": 0.5, "creases": 0.5}}),
+    # Dust, hairs and fibres (the user, 2026-12-22: "small scale dust, hairs, fibres, plenty of control"): tiny
+    # flat crumbs and thin ribbons lying on the surface, each colour its own part
+    ("Dust", {"parts": (("dust", "dustLight"), ("grime", "dustDark"), ("hairs", "hairDark"),
+                        ("hairs_light", "hairLight"), ("fibres", "fibreCloth")),
+              "keys": SC_DEBRIS_COMMON + ("dust", "dust_size", "dust_dark", "dust_spread", "hairs", "hair_length",
+                                          "hair_width", "hair_curl", "hair_kink", "hair_light", "fibres",
+                                          "fibre_length", "fibre_width", "fibre_curl", "dust_clump",
+                                          "dust_clump_size", "curves"),
+              "over": {"slope": 50.0, "coverage": 0.85, "patchiness": 0.4, "crevices": 0.5, "edges": 0.2,
+                       "creases": 0.8, "dust": 300.0, "hairs": 6.0, "fibres": 20.0}}),
+    # the user's own meshes (2026-12-22: "select a bunch of meshes and either 'add all as separate' or 'add as
+    # one mesh' ... then scatter from those, for custom dust, grass, whatever the user wants"): copies of them,
+    # merged into one plain mesh per material (parts from the picked meshes: sc_layer_parts)
+    ("Custom meshes", {"parts": (),
+                       "keys": SC_PLACE + ("seed",) + tuple(MI_FADE_DEFAULTS) +
+                       ("meshes", "mesh_scale", "mesh_scale_var", "mesh_spin", "mesh_tilt", "mesh_align",
+                        "mesh_sink", "mesh_gap"),
+                       "over": {"slope": 40.0, "coverage": 0.7, "meshes": 4.0, "creases": 0.4, "crevices": 0.4,
+                                "edges": 0.3}}),
     ("Ivy", {"parts": (("stems", "ivyStem"), ("leaves", "ivyLeaf")),
              "keys": tuple(k for k in IVY_DEFAULTS if k != "udim"), "over": {}})])
 SC_DEBRIS_ITEMS = {"Grass": "grass", "Leaves": "leaves", "Leaf piles": "piles", "Moss tufts": "tufts",
-                   "Jungle leaves": "jungle", "Specks": "specks"}
+                   "Jungle leaves": "jungle", "Specks": "specks", "Dust": "dust"}
+SC_DEBRIS_ALSO = {"Dust": ("hairs", "fibres")}  # a type's other amounts (zeroed for every other type)
+SC_FINE_TYPES = ("Specks", "Dust")  # too small to be ground for the layers above (On layers below)
 SC_DEBRIS_OUT = {"Grass": (("grass", "grass"),), "Leaves": (("litter", "litter"),),
                  "Leaf piles": (("litter", "piles"),), "Moss tufts": (("tufts", "tufts"),),
                  "Jungle leaves": (("jungle", "green"), ("jungle_dry", "dry")),
-                 "Specks": (("specks", "specks"), ("dirt", "dirt"))}  # debris_build's mesh -> part
+                 "Specks": (("specks", "specks"), ("dirt", "dirt")),
+                 "Dust": (("dust", "dust"), ("grime", "grime"), ("hairs", "hairs"), ("hairs_light", "hairs_light"),
+                          ("fibres", "fibres"))}  # debris_build's mesh -> part
+SC_STRAND_PARTS = ("grass", "hairs", "hairs_light", "fibres")  # parts Curves can write as curves
 SC_DRAW_DEFAULTS = {"draw_width": 0.3, "draw_falloff": 0.5, "draw_follow": 0.5}  # metres, fractions
 SC_DRAW_MAX_POINTS = 6000  # stored per layer (thinned evenly past it)
 # Where it gathers: walls, corners, outer edges, open ground (the user, 2026-11-17: "if I max out walls,
@@ -43673,6 +43920,306 @@ def _mi_drop_repeats(mesh):
     return (pts, nc, ncon, us, vs, nuv)
 
 
+# ------------------------------------------------- custom meshes
+# A Custom meshes layer scatters copies of the user's own meshes (the user, 2026-12-22: "select a bunch of meshes
+# and either 'add all as separate' or 'add as one mesh' ... then scatter from those"). layer["src"] = [[mesh
+# uuid, ...], ...]: each entry is a variant (one mesh: Add as Separate, one per picked mesh; several: Add as One,
+# placed together as they sit). Copies go straight into one plain mesh per material (no node per copy), so the
+# group stays plain geometry and Bake keeps it; their UVs are the source's (not moved into the group's tiles).
+SC_CUSTOM = "Custom meshes"
+SC_SRC_MAX = 64  # meshes a layer may pick
+_SC_MAT_RE = re.compile(r"^[a-z]+[A-Z][A-Za-z]*$")  # a material token (UnlokRenamer): woodGreen, glassClearA
+_MI_SRC = collections.OrderedDict()  # source mesh key -> its world mesh and hard edges (cleared by Regrow)
+
+
+def sc_sources(layer):
+    """A Custom meshes layer's variants: [[mesh transform, ...], ...], the
+    meshes still in the scene (a variant with none left goes)."""
+    out = []
+    for entry in (layer or {}).get("src") or []:
+        nodes = []
+        for uid in entry:
+            found = cmds.ls(uid, long=True) or []
+            if found and _log_shape(found[0]) and found[0] not in nodes:
+                nodes.append(found[0])
+        if nodes:
+            out.append(nodes)
+    return out
+
+
+def _sc_source_nodes(data):
+    """Every mesh a group's Custom meshes layers copy (never grown on)."""
+    out = []
+    for layer in data.get("layers") or []:
+        if sc_type(layer.get("type")) == SC_CUSTOM:
+            out.extend(n for v in sc_sources(layer) for n in v)
+    return out
+
+
+def _sc_src_shaders(node):
+    """A picked mesh's shading groups and each face's index into them (-1:
+    none; several: a mesh with more than one material)."""
+    objs, ids = om.MFnMesh(get_dag_path(_log_shape(node))).getConnectedShaders(0)
+    names = [om.MFnDependencyNode(o).name() for o in objs]
+    ids = list(ids)
+    used = [i for i in range(len(names)) if i in set(ids)]
+    return [names[i] for i in used], [used.index(i) if i in used else -1 for i in ids]
+
+
+def _sc_src_material(node, sg, single=True):
+    """A picked mesh's material token: its name's first token when that is
+    one (rockGrey_C_pebble01_GEP) and it has a single material, else its
+    shader's, else None."""
+    toks = short_name(node).split(":")[-1].split("_")
+    if single and len(toks) > 1 and _SC_MAT_RE.match(toks[0]):  # (a plain name, brickBit, isn't a convention name)
+        return toks[0]
+    if sg and sg != "initialShadingGroup":
+        mats = cmds.listConnections(sg + ".surfaceShader", source=True, destination=False) or []
+        tok = (mats[0] if mats else sg).split(":")[-1].split("_")[0]
+        if _SC_MAT_RE.match(tok):
+            return tok
+    return None
+
+
+def _sc_custom_parts(layer):
+    """([(part, material, shading group)], {(mesh, index of its shading
+    group): part}) of a Custom meshes layer: one part per material among its
+    picked meshes, in pick order. The part's key is the material and shader
+    themselves, so taking a pick out never hands its mesh to another
+    material. No material token: customMesh; a name taken already (another
+    shader): the next variant letter, B, C..."""
+    parts, of, names = [], {}, set()
+    seen = set()
+    for nodes in sc_sources(layer):
+        for node in nodes:
+            sgs, _ = _sc_src_shaders(node)
+            for i, sg in enumerate(sgs or [None]):
+                mat = _sc_src_material(node, sg, len(sgs) < 2) or "customMesh"
+                part = "%s:%s" % (mat, sg or "")
+                of[(node, i)] = part
+                if part in seen:
+                    continue
+                seen.add(part)
+                name, k = mat, 1
+                while name in names:
+                    name, k = mat + chr(65 + k % 26), k + 1
+                names.add(name)
+                parts.append((part, name, sg))
+    return parts, of
+
+
+def sc_layer_parts(layer):
+    """[(part, material)] a layer writes: its type's, or a Custom meshes
+    layer's from its picked meshes."""
+    typ = sc_type(layer.get("type"))
+    if typ != SC_CUSTOM:
+        return SC_TYPES[typ]["parts"]
+    return tuple((p, m) for p, m, _ in _sc_custom_parts(layer)[0])
+
+
+def _sc_src_key(node):
+    shape = _log_shape(node)
+    fn = om.MFnMesh(get_dag_path(shape))
+    return _mi_mesh_key(node) + (fn.numUVs(),)
+
+
+def sc_source_keys(layer):
+    """What a Custom meshes layer's copies depend on: each picked mesh's key
+    (moved, reshaped or re-UVed: it grows again)."""
+    return tuple(_sc_src_key(n) for v in sc_sources(layer) for n in v)
+
+
+def _sc_src_mesh(node):
+    """A picked mesh in world space, a piece per material: [(index of its
+    shading group, (points, counts, vertex ids, us, vs, uv ids, hard edges
+    {(a, b)}))], cached by its key. No UVs (or some faces without): every
+    corner on (0, 0)."""
+    key = _sc_src_key(node)
+    hit = _MI_SRC.get(key)
+    if hit is not None:
+        return hit
+    fn = om.MFnMesh(get_dag_path(key[0]))
+    pts = [(p.x, p.y, p.z) for p in fn.getPoints(om.MSpace.kWorld)]
+    counts, conn = fn.getVertices()
+    counts, conn = list(counts), list(conn)
+    us, vs = fn.getUVs()
+    uvc, uvi = fn.getAssignedUVs()
+    if not len(us) or list(uvc) != counts:
+        us, vs, uvi = [0.0], [0.0], [0] * len(conn)
+    us, vs, uvi = list(us), list(vs), list(uvi)
+    hard = set()
+    for e in range(fn.numEdges):
+        if not fn.isEdgeSmooth(e):
+            a, b = fn.getEdgeVertices(e)
+            hard.add((min(a, b), max(a, b)))
+    sgs, face_sg = _sc_src_shaders(node)
+    if len(sgs) < 2:
+        hit = [(0, (pts, counts, conn, us, vs, uvi, frozenset(hard)))]
+    else:
+        hit = []
+        for i in range(len(sgs)):
+            vm, um, nc, ncon, nuv = {}, {}, [], [], []
+            k = 0
+            for c, g in zip(counts, face_sg):
+                if max(g, 0) == i:  # (a face with no shader goes with the first)
+                    nc.append(c)
+                    ncon.extend(vm.setdefault(v, len(vm)) for v in conn[k:k + c])
+                    nuv.extend(um.setdefault(v, len(um)) for v in uvi[k:k + c])
+                k += c
+            hit.append((i, ([pts[v] for v in vm], nc, ncon, [us[v] for v in um], [vs[v] for v in um], nuv,
+                            frozenset((min(vm[a], vm[b]), max(vm[a], vm[b])) for a, b in hard
+                                      if a in vm and b in vm))))
+    _MI_SRC[key] = hit
+    while len(_MI_SRC) > 4 * SC_SRC_MAX:
+        _MI_SRC.popitem(last=False)
+    return hit
+
+
+def _sc_variants(layer):
+    """A Custom meshes layer's variants, ready to copy: [(pieces, radius,
+    height)], pieces [(part, mesh)] with points relative to the variant's
+    foot (the middle of its bounding box's bottom), radius its reach round
+    that (across), height its box's."""
+    _, of = _sc_custom_parts(layer)
+    out = []
+    for nodes in sc_sources(layer):
+        meshes = [(of.get((n, i), of[(n, 0)]), m) for n in nodes for i, m in _sc_src_mesh(n)]
+        lo, hi = [1e30] * 3, [-1e30] * 3
+        for _, m in meshes:
+            for p in m[0]:
+                for i in range(3):
+                    if p[i] < lo[i]:
+                        lo[i] = p[i]
+                    if p[i] > hi[i]:
+                        hi[i] = p[i]
+        if lo[0] > hi[0]:
+            continue
+        fx, fy, fz = 0.5 * (lo[0] + hi[0]), lo[1], 0.5 * (lo[2] + hi[2])
+        pieces, rad = [], 0.0
+        for part, m in meshes:
+            local = [(p[0] - fx, p[1] - fy, p[2] - fz) for p in m[0]]
+            rad = max([rad] + [math.sqrt(x * x + z * z) for x, _, z in local])
+            pieces.append((part, (local,) + tuple(m[1:])))
+        out.append((pieces, max(rad, 1e-6), max(hi[1] - lo[1], 1e-6)))
+    return out
+
+
+def mesh_scatter_build(surf, s, variants, seeds=None, faces=None, draw=None, paint=None):
+    """Copies of the variants over the surfaces, placed like debris (the
+    same field: Coverage, Where it gathers, paint, blockers, fade, picks):
+    Copies / m2, each a variant at random, Scale x 2^(1.5 Scale variation
+    (2u - 1)), stood up between the world's up and the surface normal
+    (Align), tipped up to Tilt degrees, turned round by Spin, sunk Sink of
+    its height into the ground; Spacing keeps copies apart (1: never
+    overlapping). Returns ({part: mesh (with its hard edges as a 7th item:
+    [(first point, points, hard edge set)])}, copies, capped)."""
+    ds = dict(DEBRIS_DEFAULTS)
+    ds.update(s)
+    for k in SC_DEBRIS_ITEMS.values():
+        ds[k] = 0.0
+    if paint is not None:
+        ds["_paint"] = paint
+    if not variants or not surf.items or float(ds["meshes"]) <= 0.0 or \
+            (float(ds["coverage"]) <= 0.0 and not (paint is not None and paint.top > 0.0)):
+        return {}, 0, False
+    if draw is not None:
+        faces = _mi_mask_and(faces, draw.faces)
+    sampler = _MiSampler(surf.nodes, faces)
+    if not sampler.total:
+        return {}, 0, False
+    b = _DebrisBuild(surf, sampler, ds, seeds, faces, draw)
+    spots = b._spots(float(ds["meshes"]), 12)
+    scale0 = max(1e-4, float(ds["mesh_scale"]))
+    svar = clamp(float(ds["mesh_scale_var"]), 0.0, 1.0)
+    spin = clamp(float(ds["mesh_spin"]), 0.0, 1.0)
+    tilt = math.radians(clamp(float(ds["mesh_tilt"]), 0.0, 90.0))
+    align = clamp(float(ds["mesh_align"]), 0.0, 1.0)
+    sink = clamp(float(ds["mesh_sink"]), 0.0, 1.0)
+    gap = clamp(float(ds["mesh_gap"]), 0.0, 1.0)
+    cell = max(v[1] for v in variants) * scale0 * 2.0 ** (1.5 * svar) * 2.0
+    taken = {}  # Spacing: grid cell -> [(centre, radius)] of the copies so far
+    out, hard = {}, {}
+    copies, capped = 0, False
+    fl = math.floor
+    for p, n, r, margin, ci in spots:
+        _poll()
+        pieces, rad, height = variants[min(len(variants) - 1, int(r[2] * len(variants)))]
+        sc = scale0 * 2.0 ** (1.5 * svar * (2.0 * r[3] - 1.0))
+        R = rad * sc
+        if gap > 0.0:
+            key = (int(fl(p[0] / cell)), int(fl(p[1] / cell)), int(fl(p[2] / cell)))
+            near = False
+            for di in (-1, 0, 1):
+                for dj in (-1, 0, 1):
+                    for dk in (-1, 0, 1):
+                        for q, qr in taken.get((key[0] + di, key[1] + dj, key[2] + dk), ()):
+                            if _rl_len(_rl_sub(q, p)) < gap * (R + qr):
+                                near = True
+                                break
+            if near:
+                continue
+            taken.setdefault(key, []).append((p, R))
+        up = _rl_norm(_rl_lerp(_MI_UP, n, align), n)
+        if tilt > 0.0 and r[6] > 0.0:
+            ax, _ = _mi_frame(up, r[4] * 6.2832)
+            up = _mi_rotate(up, ax, tilt * r[6])
+        X = _rl_norm(_rl_sub((1.0, 0.0, 0.0), _rl_mul(up, up[0])), None) or \
+            _rl_norm(_rl_sub((0.0, 0.0, 1.0), _rl_mul(up, up[2])))
+        if spin > 0.0:
+            X = _mi_rotate(X, up, spin * 6.2832 * r[7])
+        Z = _rl_cross(X, up)  # (x, y, z) -> X, up, Z: right-handed, never mirrored
+        o = _rl_sub(p, _rl_mul(up, sink * height * sc))
+        ax, ay, az = X[0] * sc, X[1] * sc, X[2] * sc
+        bx, by, bz = up[0] * sc, up[1] * sc, up[2] * sc
+        cx, cy, cz = Z[0] * sc, Z[1] * sc, Z[2] * sc
+        ox, oy, oz = o
+        if any(len(out.get(part, ((),))[0]) + len(m[0]) > MI_MAX_VERTS for part, m in pieces):
+            capped = True
+            continue
+        for part, m in pieces:
+            dst = out.get(part)
+            if dst is None:
+                dst = out[part] = _mi_mesh()
+                hard[part] = []
+            pts, counts, conn, us, vs, uvi = dst
+            base, ubase = len(pts), len(us)
+            pts.extend([(ox + ax * x + bx * y + cx * z, oy + ay * x + by * y + cy * z, oz + az * x + bz * y + cz * z)
+                        for x, y, z in m[0]])
+            counts.extend(m[1])
+            conn.extend([c + base for c in m[2]])
+            us.extend(m[3])
+            vs.extend(m[4])
+            uvi.extend([c + ubase for c in m[5]])
+            if m[6]:
+                hard[part].append((base, len(m[0]), m[6]))
+        copies += 1
+    return dict((k, tuple(v) + (hard[k],)) for k, v in out.items()), copies, capped
+
+
+def _sc_hard_edges(shape, blocks):
+    """A Custom meshes part's hard edges back as its picked meshes had them
+    (_rope_fill makes every edge smooth): blocks [(first point, points,
+    hard edges of that copy's source)]."""
+    if not blocks:
+        return
+    fn = om.MFnMesh(get_dag_path(shape))
+    starts = [b[0] for b in blocks]
+    ids = []
+    br = bisect.bisect_right
+    for e in range(fn.numEdges):
+        a, c = fn.getEdgeVertices(e)
+        k = br(starts, a) - 1
+        if k < 0:
+            continue
+        st, n, hs = blocks[k]
+        if a - st < n and (min(a, c) - st, max(a, c) - st) in hs:
+            ids.append(e)
+    if ids:
+        fn.setEdgeSmoothings(ids, [False] * len(ids))
+        fn.cleanupEdgeSmoothing()
+        fn.updateSurface()
+
+
 def _sc_build_layer(layer, surf, draft=False, rest_on=None, blocks=None):
     """A layer's parts {part: mesh} and counts, built on the surfaces (draft:
     a moss layer grows its quick look, "draft" in its counts; rest_on: what
@@ -43710,19 +44257,28 @@ def _sc_build_layer(layer, surf, draft=False, rest_on=None, blocks=None):
         out = ivy_build(surf.nodes, ivs, seeds, surf=surf, draw=draw, paint=paint)
         parts = {p: out.get(p) for p, _ in SC_TYPES[typ]["parts"]}
         counts["vines"], counts["leaves"] = out.get("vines", 0), out.get("leaves_n", 0)
+    elif typ == SC_CUSTOM:
+        got, n, capped = mesh_scatter_build(surf, s, _sc_variants(layer), seeds=seeds, faces=faces, draw=draw,
+                                            paint=paint)
+        return got, {"copies": n, "capped": capped, "src": sc_source_keys(layer)}  # src: checked before a readback
     else:
         ds = dict(DEBRIS_DEFAULTS)
         ds.update(s)
         for t2, key in SC_DEBRIS_ITEMS.items():
             if t2 != typ:
                 ds[key] = 0.0
+        for t2, keys in SC_DEBRIS_ALSO.items():
+            if t2 != typ:
+                for key in keys:
+                    ds[key] = 0.0
         if typ != "Grass":
             ds["grass_strays"] = 0.0
         out = debris_build(surf.nodes, ds, surf=surf, seeds=seeds, faces=faces, draw=draw, paint=paint,
                            rest_on=rest_on or None)
         parts = {part: out.get(src) for src, part in SC_DEBRIS_OUT[typ]}
         counts = {"bunches": out.get("bunches", 0), "leaves": out.get("leaves_n", 0), "piles": out.get("piles", 0),
-                  "tufts": out.get("tufts_n", 0), "jungle": out.get("jungle_n", 0), "specks": out.get("specks_n", 0)}
+                  "tufts": out.get("tufts_n", 0), "jungle": out.get("jungle_n", 0), "specks": out.get("specks_n", 0),
+                  "dust": out.get("dust_n", 0), "hairs": out.get("hairs_n", 0), "fibres": out.get("fibres_n", 0)}
     counts["capped"] = bool(out.get("capped"))
     return {p: (m if p == "shoots" else _mi_drop_repeats(m)) for p, m in parts.items()}, counts
 
@@ -43811,7 +44367,7 @@ def _sc_read_layer(root, layer, counts):
         return None  # its grass is curves now: grown again
     parts = sc_parts(root)
     out, wrote = {}, {}
-    for part, _ in SC_TYPES[sc_type(layer.get("type"))]["parts"]:
+    for part, _ in sc_layer_parts(layer):
         key = layer["id"] + "/" + part
         node = parts.get(key)
         if node is None or not cmds.getAttr(node + ".visibility"):
@@ -43845,7 +44401,7 @@ def _sc_under_ids(layers, lid):
         return ()
     return tuple(l.get("id") for l in reversed(layers[ids.index(lid) + 1:])
                  if l.get("on", True) and sc_type(l.get("type")) in SC_DEBRIS_ITEMS and
-                 sc_type(l.get("type")) != "Specks")
+                 sc_type(l.get("type")) not in SC_FINE_TYPES)
 
 
 def _sc_layer_core(layer):
@@ -43904,7 +44460,8 @@ def sc_build(root, data, surf=None, only=None, readback=True, draft=None, settle
         draft = _SC_DRAFT["on"]
     meshes = sc_surfaces(data)
     report = {"faces": 0, "capped": False, "clumps": 0, "vines": 0, "leaves": 0, "bunches": 0, "piles": 0,
-              "tufts": 0, "jungle": 0, "specks": 0, "udims": {}, "surfaces": len(meshes), "layers": {}, "read": 0}
+              "tufts": 0, "jungle": 0, "specks": 0, "dust": 0, "hairs": 0, "fibres": 0, "copies": 0, "udims": {},
+              "surfaces": len(meshes), "layers": {}, "read": 0}
     combined, order = {}, []
     if not meshes:
         return combined, report, meshes
@@ -43925,8 +44482,9 @@ def sc_build(root, data, surf=None, only=None, readback=True, draft=None, settle
         except ValueError:
             saved = {}
     layers = data.get("layers", [])
+    own_uvs = {}  # Custom meshes parts: the picked meshes' own UVs (not moved into the group's tiles)
     for layer in layers:
-        for part, _ in SC_TYPES[sc_type(layer.get("type"))]["parts"]:
+        for part, _ in sc_layer_parts(layer):
             order.append(layer["id"] + "/" + part)  # UDIM tiles in list order
     # Grown bottom up (the user, 2026-11-12: "things higher up in the layer stack will appear on top"): moss
     # first wherever it is in the list (it grows on the surface itself), then the rest from the bottom of the
@@ -43946,11 +44504,14 @@ def sc_build(root, data, surf=None, only=None, readback=True, draft=None, settle
         ground = (list(rest) if on_moss else []) + (list(below) if on_below else [])
         # (not its name: renaming a layer grew it again; nor its own UDIM, which only moves its UVs)
         key = (root, lid, json.dumps(_sc_layer_core(layer), sort_keys=True), skey)
+        if typ == SC_CUSTOM:  # the picked meshes too: one reshaped, moved or re-UVed grows it again
+            key = key + (sc_source_keys(layer),)
         if ground:  # leaves / grass that rest on what's under them rebuild when it changes
             key = key + (tuple((len(g[0][0]), len(g[0][1]), tuple(g[0][0][len(g[0][0]) // 2]) if g[0][0] else (),
                                 g[1]) for g in ground),)
         hit = _SC_BUILT.get(key) if not (only and lid in only) else None
         if hit is None and lid in grown and _sc_layer_core(grown[lid]) == _sc_layer_core(layer) and \
+                (typ != SC_CUSTOM or _sc_same_surf((saved.get(lid) or {}).get("src"), sc_source_keys(layer))) and \
                 not (only and lid in only) and \
                 not (on_moss and fresh) and not (on_below and fresh_below) and \
                 not (on_below and _sc_under_ids(list(grown.values()), lid) != _sc_under_ids(layers, lid)):
@@ -43966,7 +44527,7 @@ def sc_build(root, data, surf=None, only=None, readback=True, draft=None, settle
             hit = _sc_build_layer(layer, surf, draft, blocks=blocks, **kw) if surf.items else ({}, {})
             fresh = fresh or typ == "Moss"
             fresh_below = fresh_below or typ in SC_DEBRIS_ITEMS
-        if typ in SC_DEBRIS_ITEMS and typ != "Specks":
+        if typ in SC_DEBRIS_ITEMS and typ not in SC_FINE_TYPES:
             below.extend((m, 0.0, True, part) for part, m in hit[0].items() if m and m[1])  # part: grass or not
         if typ == "Moss" and hit[0].get("moss") and hit[0]["moss"][1]:
             tall = MOSS_DETAIL.get(ls.get("detail"), MOSS_DETAIL["Normal"])[1] and float(ls.get("strands", 0)) > 0
@@ -43986,8 +44547,9 @@ def sc_build(root, data, surf=None, only=None, readback=True, draft=None, settle
         report["read"] += 1 if counts.get("read") else 0
         for part, mesh in parts.items():
             if mesh and mesh[1]:
-                combined[lid + "/" + part] = mesh
-        for k in ("clumps", "vines", "leaves", "bunches", "piles", "tufts", "jungle", "specks"):
+                (own_uvs if typ == SC_CUSTOM else combined)[lid + "/" + part] = mesh
+        for k in ("clumps", "vines", "leaves", "bunches", "piles", "tufts", "jungle", "specks", "dust", "hairs",
+                  "fibres", "copies"):
             report[k] += counts.get(k, 0)
         report["capped"] = report["capped"] or counts.get("capped", False)
     # instanced shoots share their strands' tiles (one mossStrand texture): moved as the strands part moves,
@@ -44001,6 +44563,7 @@ def sc_build(root, data, surf=None, only=None, readback=True, draft=None, settle
     before = dict((k, (min(m[3]), min(m[4]))) for k, m in combined.items() if k.endswith("/strands") and m[3])
     placed = _sc_place_udims(layers, combined, order, int(data.get("udim") or 1001))
     report["udims"] = placed.pop("udims")
+    placed.update(own_uvs)
     for strands, key in lone.items():
         placed[key] = placed.pop(strands)
         report["udims"][key] = report["udims"].pop(strands, [])
@@ -44592,7 +45155,7 @@ def sc_surfaces(data):
     but the ones left out of it (exclude: a mesh, or a group inside it),
     never anything inside a scatter group."""
     groups = [g + "|" for g in sc_groups(baked=True)]
-    blockers = sc_blockers(data)  # a blocker is never grown on
+    blockers = sc_blockers(data) + _sc_source_nodes(data)  # a blocker / a mesh copied is never grown on
     left_out = _sc_left_out(data) + blockers
     out = []
     for uid in data.get("surfaces") or []:
@@ -44698,7 +45261,8 @@ def _sc_make_part(root, layer, part, material):
     cmds.setAttr(shape + "." + SC_PART, layer["id"] + "/" + part, type="string")
     cmds.addAttr(shape, longName=MI_VERTS, attributeType="long", defaultValue=0)
     cmds.addAttr(shape, longName=UV_READY_ATTR, attributeType="bool", defaultValue=True)
-    if part in MI_STACKED_PARTS or part in ("piles", "green", "dry", "specks", "dirt"):
+    if part in MI_STACKED_PARTS or part in ("piles", "green", "dry", "specks", "dirt", "dust", "grime", "hairs",
+                                            "hairs_light", "fibres") or sc_type(layer.get("type")) == SC_CUSTOM:
         cmds.addAttr(shape, longName=UV_STACKED_ATTR, attributeType="bool", defaultValue=True)
     return node
 
@@ -44730,11 +45294,14 @@ def _sc_write(root, data, placed, meshes):
     faces = 0
     sel = cmds.ls(selection=True, long=True) or []  # making parts / instancers selects them: put it back after
     for layer in data.get("layers", []):
-        for part, material in SC_TYPES[sc_type(layer.get("type"))]["parts"]:
+        custom = sc_type(layer.get("type")) == SC_CUSTOM
+        sgs = dict((p, sg) for p, _, sg in _sc_custom_parts(layer)[0]) if custom else {}
+        for part, material in sc_layer_parts(layer):
             key = layer["id"] + "/" + part
             mesh = placed.get(key)
             node = parts.get(key)
-            if mesh and part == "grass" and _sc_strands(root, layer, key, material, mesh, curves.pop(key, None)):
+            if mesh and part in SC_STRAND_PARTS and \
+                    _sc_strands(root, layer, key, material, mesh, curves.pop(key, None)):
                 mesh = None  # Curves: the curves group instead of the mesh
             if not mesh:
                 if node:
@@ -44743,12 +45310,16 @@ def _sc_write(root, data, placed, meshes):
                 continue
             if node is None:
                 node = _sc_make_part(root, layer, part, material)
+                if sgs.get(part) and cmds.objExists(sgs[part]):  # a copy of a picked mesh: its shader
+                    cmds.sets(_log_shape(node), edit=True, forceElement=sgs[part])
             if part == "moss" and sc_type(layer.get("type")) == "Moss":
                 node = parts[key] = _sc_bed_suffix(node, sc_settings(layer))
             sig = (id(mesh[0]), mesh[3][0] if mesh[3] else 0.0, mesh[4][0] if mesh[4] else 0.0, len(mesh[1]))
             shape = _log_shape(node)
             if _SC_WROTE.get((root, key)) != sig or cmds.getAttr(shape + "." + MI_VERTS) != len(mesh[0]):
-                cmds.setAttr(shape + "." + MI_VERTS, _rope_fill(shape, mesh))
+                cmds.setAttr(shape + "." + MI_VERTS, _rope_fill(shape, mesh[:6]))
+                if len(mesh) > 6:
+                    _sc_hard_edges(shape, mesh[6])  # (Custom meshes: the picked meshes' hard edges)
                 _mi_write_colors(shape, mesh)  # shading data (moss)
                 _SC_WROTE[(root, key)] = sig
             if not cmds.getAttr(node + ".visibility"):
@@ -44761,8 +45332,12 @@ def _sc_write(root, data, placed, meshes):
             cmds.delete(node)
         _SC_WROTE.pop((root, key + "#curves"), None)
     known = set(l["id"] for l in data.get("layers", []))
+    keep = set(l["id"] + "/" + p for l in data.get("layers", []) if sc_type(l.get("type")) == SC_CUSTOM
+               for p, _ in sc_layer_parts(l))
     for key, node in list(parts.items()) + list(shoots.items()):  # a layer that's gone (a safety net)
-        if key.split("/")[0] not in known and cmds.objExists(node):
+        lid = key.split("/")[0]
+        custom = [l for l in data.get("layers", []) if l["id"] == lid and sc_type(l.get("type")) == SC_CUSTOM]
+        if (lid not in known or (custom and key not in keep)) and cmds.objExists(node):
             cmds.delete(node)
             _SC_WROTE.pop((root, key), None)
     _sc_fit_box(root, sc_box(root), meshes)
@@ -45413,6 +45988,8 @@ def sc_add_layer(root, layer_type, settings=None, points=None, faces=None, copy_
             layer["draw"] = json.loads(json.dumps(src.get("draw") or {}))
             if src.get("paint"):
                 layer["paint"] = json.loads(json.dumps(src["paint"]))
+            if src.get("src"):  # Custom meshes: the same picked meshes
+                layer["src"] = json.loads(json.dumps(src["src"]))
         else:
             layer = _sc_new_layer(data, layer_type, settings)
             if points:
@@ -45479,6 +46056,71 @@ def sc_set_layer(root, lid, on=None, name=None, area=None, drawing=None, add_dra
             _sc_add_drawn_surfaces(data, add_drawing)
             layer["draw"] = _sc_draw_join(layer.get("draw") or {}, sc_store_drawing(add_drawing))
     return _sc_change(root, "Scatter layer", edit)
+
+
+def sc_source_meshes(nodes):
+    """The meshes in picked nodes (a group's visible meshes under it), never
+    a scatter group's own parts, boxes or blockers, in pick order."""
+    groups = [g + "|" for g in sc_groups(baked=True)]
+    out = []
+    for node in nodes or ():
+        if not cmds.objExists(node):
+            continue
+        node = long_name(node)
+        if cmds.objectType(node, isAType="shape"):
+            node = long_name(cmds.listRelatives(node, parent=True, fullPath=True)[0])
+        if _log_shape(node):
+            cand = [node]
+        else:
+            shapes = cmds.listRelatives(node, allDescendents=True, type="mesh", fullPath=True,
+                                        noIntermediate=True) or []
+            cand = [cmds.listRelatives(sh, parent=True, fullPath=True)[0]
+                    for sh in cmds.ls(shapes, visible=True, long=True) or []]
+        for t in cand:
+            if t in out or any((t + "|").startswith(g) for g in groups) or \
+                    cmds.attributeQuery(SC_BOX_ATTR, node=t, exists=True) or \
+                    cmds.attributeQuery(SC_BLOCKER_ATTR, node=t, exists=True):
+                continue
+            out.append(t)
+    return out
+
+
+def sc_set_sources(root, lid, add=None, as_one=False, remove=None, clear=False):
+    """A Custom meshes layer's picked meshes (one Ctrl+Z, then it grows
+    again): add meshes (or groups: their meshes) as one variant each, or
+    (as_one) all of them as one variant placed together; remove variants by
+    index; clear them all. At most SC_SRC_MAX meshes."""
+    nodes = sc_source_meshes(add)
+    uids = [cmds.ls(n, uuid=True)[0] for n in nodes]
+    drop = set(int(i) for i in remove or ())
+
+    def edit(data):
+        layer = sc_layer(data, lid)
+        if layer is None or sc_type(layer.get("type")) != SC_CUSTOM:
+            return
+        src = [] if clear else [list(e) for i, e in enumerate(layer.get("src") or []) if i not in drop]
+        have = sum(len(e) for e in src)
+        new = uids[:max(0, SC_SRC_MAX - have)]
+        if new:
+            src.extend([new] if as_one else [[u] for u in new])
+        layer["src"] = src
+    return _sc_change(root, "Scatter meshes", edit)
+
+
+def sc_source_rows(layer):
+    """[(label, meshes)] of a Custom meshes layer's variants, for the panel."""
+    rows = []
+    for entry in (layer or {}).get("src") or []:
+        nodes = [n for u in entry for n in (cmds.ls(u, long=True) or [])[:1]]
+        names = [short_name(n) for n in nodes]
+        if not nodes:
+            label = "(its meshes are gone)"
+        elif len(entry) == 1:
+            label = names[0]
+        else:
+            label = "As one: %s" % ", ".join(names[:4]) + (" +%d" % (len(names) - 4) if len(names) > 4 else "")
+        rows.append((label, nodes))
+    return rows
 
 
 def sc_delete_strokes(root, lid, indices):
@@ -45915,7 +46557,32 @@ SC_PRESETS = {
         ("A few specks", {"specks": 8.0, "speck_cluster": 2})]),
     "Moss tufts": collections.OrderedDict([
         ("Moss tufts", {}),
-        ("Crevice tufts", {"tufts": 25.0, "tuft_size": 0.03, "crevices": 1.0, "patchiness": 0.8})])}
+        ("Crevice tufts", {"tufts": 25.0, "tuft_size": 0.03, "crevices": 1.0, "patchiness": 0.8})]),
+    # Dust (the user, 2026-12-22: "small scale dust, hairs, fibres, plenty of control"); light first: on the
+    # 40 x 40 dm yard Light dust is a few thousand crumbs and a hundred-odd hairs and fibres
+    "Dust": collections.OrderedDict([
+        ("Light dust", {"dust": 250.0, "hairs": 3.0, "fibres": 10.0, "dust_clump": 0.0}),
+        ("Dusty floor", {"dust": 2000.0, "hairs": 12.0, "fibres": 80.0, "coverage": 1.0, "patchiness": 0.15,
+                         "dust_clump": 0.2}),
+        ("Corners and skirting", {"dust": 1000.0, "hairs": 10.0, "fibres": 50.0, "to_walls": 0.9, "to_corners": 0.7,
+                                  "to_walls_reach": 0.12, "to_corners_reach": 0.25, "dust_clump": 0.35}),
+        ("Dust bunnies", {"dust": 1200.0, "hairs": 60.0, "fibres": 250.0, "dust_clump": 1.0, "dust_clump_size": 0.2,
+                          "hair_length": 0.05, "hair_curl": 1.2, "hair_light": 0.5, "to_walls": 0.8,
+                          "to_corners": 0.6, "to_walls_reach": 0.25, "to_corners_reach": 0.35}),
+        ("Stray hairs", {"dust": 0.0, "hairs": 25.0, "fibres": 0.0, "hair_light": 0.15, "dust_clump": 0.0}),
+        ("Pet hair", {"dust": 0.0, "hairs": 80.0, "fibres": 0.0, "hair_length": 0.02, "hair_width": 0.00015,
+                      "hair_curl": 0.3, "hair_light": 0.6, "dust_clump": 0.3}),
+        ("Lint and fibres", {"dust": 100.0, "hairs": 0.0, "fibres": 120.0, "fibre_length": 0.008,
+                             "fibre_curl": 1.4, "dust_clump": 0.2}),
+        ("Fine grime", {"dust": 2500.0, "dust_size": 0.0007, "dust_dark": 0.8, "dust_spread": 0.05, "hairs": 0.0,
+                        "fibres": 0.0, "dust_clump": 0.0})]),
+    "Custom meshes": collections.OrderedDict([
+        ("Sparse", {"meshes": 2.0, "mesh_gap": 0.5}),
+        ("Scattered", {"meshes": 8.0, "mesh_gap": 0.6}),
+        ("Dense, touching", {"meshes": 30.0, "mesh_gap": 0.0, "coverage": 0.9, "patchiness": 0.3}),
+        ("Upright", {"mesh_align": 0.0, "mesh_tilt": 4.0, "mesh_sink": 0.02}),
+        ("Tumbled", {"mesh_align": 1.0, "mesh_tilt": 60.0, "mesh_sink": 0.15, "mesh_scale_var": 0.5}),
+        ("Along walls", {"meshes": 8.0, "to_walls": 1.0, "to_walls_reach": 0.5})])}
 
 
 # Add Layer's menu (the user, 2026-11-19: "more options for layer types, I don't see a grass scattered blades
@@ -45937,7 +46604,14 @@ SC_QUICK = (
     None,
     ("Moss tufts", "Moss tufts", "Moss tufts", "Crevice tufts"),
     ("Specks and dirt", "Specks", "A few specks", "Moss and dirt specks"),
-    ("Ivy", "Ivy", "Young shoots", "Climbing ivy"))
+    ("Ivy", "Ivy", "Young shoots", "Climbing ivy"),
+    None,
+    ("Dust: specks, hairs and fibres", "Dust", "Light dust", "Dusty floor"),
+    ("Dust: gathering in corners", "Dust", "Corners and skirting", "Dust bunnies"),
+    ("Dust: loose hairs", "Dust", "Stray hairs", "Pet hair"),
+    ("Dust: lint and fibres", "Dust", "Lint and fibres", "Dusty floor"),
+    None,
+    ("Custom meshes (your own)", "Custom meshes", "Sparse", "Scattered"))
 SC_LIGHT = {}  # type -> the preset a new layer of it starts as (its first quick pick)
 for _q in SC_QUICK:
     if _q:
@@ -46251,6 +46925,68 @@ SC_FIELDS = {
     "speck_cluster": ("Per cluster", lambda: IntField(1, 12, 1, 12), "Most specks that landed together."),
     "speck_spread": ("Cluster spread", _scf(0.0, 0.5, 0.0, 0.05, 3, 0.001),
                      "How far a cluster's specks spread, in metres."),
+    # dust, hairs and fibres
+    "dust": ("Dust / m2", _scf(0.0, 20000.0, 0.0, 2000.0, 0, 10.0),
+             "Dust specks per square metre: tiny flat crumbs lying on the surface (a few points each)."
+             + _SC_DENS_TIP),
+    "dust_size": ("Speck size", _scf(0.0001, 0.02, 0.0002, 0.005, 4, 0.0001),
+                  "How big a dust speck is, in metres (mostly smaller, a few bigger; Size variation spreads it)."),
+    "dust_dark": ("Dark specks", _scf(0.0, 1.0, 0.0, 1.0, 2, 0.05),
+                  "How many specks are dark grime (their own part, dustDark); the rest are light dust (dustLight)."),
+    "dust_spread": ("Speck spread", _scf(0.0, 0.5, 0.0, 0.1, 3, 0.002),
+                    "How far the specks round each spot spread, in metres (small = little clusters, big = even)."),
+    "hairs": ("Hairs / m2", _scf(0.0, 2000.0, 0.0, 100.0, 1, 0.5),
+              "Loose hairs per square metre: thin flat ribbons lying on the surface, never standing up."
+              + _SC_DENS_TIP),
+    "hair_length": ("Hair length", _scf(0.001, 0.5, 0.005, 0.15, 3, 0.001), "How long a hair is, in metres."),
+    "hair_width": ("Hair width", _scf(0.00002, 0.005, 0.00005, 0.001, 5, 0.00001),
+                   "How wide a hair is, in metres (a real hair is 0.05-0.1 mm; wider reads better from further "
+                   "away). Fibres have their own width."),
+    "hair_curl": ("Hair curl", _scf(0.0, 3.0, 0.0, 3.0, 2, 0.05),
+                  "How much each hair bends: 0 = straight, 1 = a loose arc, 2+ = loops. A hair caught in a clump "
+                  "tangles more."),
+    "hair_kink": ("Kink", _scf(0.0, 1.0, 0.0, 1.0, 2, 0.05),
+                  "Small, quick wiggles along hairs and fibres (fibres always have some)."),
+    "hair_light": ("Light hairs", _scf(0.0, 1.0, 0.0, 1.0, 2, 0.05),
+                   "How many hairs are light / grey (their own part, hairLight); the rest are dark (hairDark)."),
+    "fibres": ("Fibres / m2", _scf(0.0, 5000.0, 0.0, 300.0, 1, 1.0),
+               "Fibres per square metre: short kinked bits of lint and cloth (their own part, fibreCloth), lying "
+               "flat." + _SC_DENS_TIP),
+    "fibre_length": ("Fibre length", _scf(0.001, 0.2, 0.002, 0.05, 3, 0.001),
+                     "How long a fibre is, in metres (they come in every length up to about 1.6x this)."),
+    "fibre_width": ("Fibre width", _scf(0.00002, 0.005, 0.00005, 0.002, 5, 0.00001),
+                    "How wide a fibre is, in metres."),
+    "fibre_curl": ("Fibre curl", _scf(0.0, 3.0, 0.0, 3.0, 2, 0.05), "How much each fibre bends and loops."),
+    "dust_clump": ("Clumping", _scf(0.0, 1.0, 0.0, 1.0, 2, 0.05),
+                   "How much the dust, hairs and fibres draw together into little clumps (dust bunnies): 0 = "
+                   "even, 1 = nearly all in clumps. Hairs in a clump tangle. The amount stays the same."),
+    "dust_clump_size": ("Clump spacing", _scf(0.02, 5.0, 0.05, 1.0, 2, 0.01),
+                        "How far apart the clumps are, in metres (they gather from about this far)."),
+    ("Dust", "curves"): ("Curves", lambda: CheckField("hairs and fibres"),
+                         "The hairs and fibres as curves instead of mesh: one linear curve through each, with a "
+                         "width per point (Alembic exports it), in groups of their own (_CRV), for a hair / curve "
+                         "render. Dust specks stay mesh. Switching is quick (nothing grows again)."),
+    # custom meshes
+    "meshes": ("Copies / m2", _scf(0.0, 2000.0, 0.0, 40.0, 2, 0.1),
+               "Copies of the picked meshes per square metre where it grows." + _SC_DENS_TIP),
+    "mesh_scale": ("Scale", _scf(0.001, 100.0, 0.05, 4.0, 3, 0.01),
+                   "Every copy's size against the picked mesh (1 = as modelled)."),
+    "mesh_scale_var": ("Scale variation", _scf(0.0, 1.0, 0.0, 1.0, 2, 0.05),
+                       "How much copies differ in size: 0 = all at Scale, 1 = from about a third to three times "
+                       "it."),
+    "mesh_spin": ("Spin", _scf(0.0, 1.0, 0.0, 1.0, 2, 0.05),
+                  "How far each copy turns round its up axis at random: 0 = all facing the way the mesh was "
+                  "modelled, 1 = any way."),
+    "mesh_tilt": ("Tilt", _scf(0.0, 90.0, 0.0, 90.0, 1, 1.0), "Most a copy tips over at random, in degrees."),
+    "mesh_align": ("Align to surface", _scf(0.0, 1.0, 0.0, 1.0, 2, 0.05),
+                   "0 = copies stand up straight (the world's up), 1 = they stand along the surface's normal "
+                   "(lying on a slope, sticking out of a wall)."),
+    "mesh_sink": ("Sink", _scf(0.0, 1.0, 0.0, 1.0, 2, 0.01),
+                  "How far a copy sinks into the ground, as a part of its height (so a tilted rock doesn't "
+                  "float on one corner)."),
+    "mesh_gap": ("Spacing", _scf(0.0, 1.0, 0.0, 1.0, 2, 0.05),
+                 "Keeps copies apart: 0 = they may overlap, 1 = never touching (by their footprint). Fewer grow "
+                 "where they would overlap."),
     # jungle leaves
     "jungle": ("Clusters / m2", _scf(0.0, 20.0, 0.0, 3.0, 2, 0.05),
                "Clusters of big leaves per square metre where they gather." + _SC_DENS_TIP),
@@ -46413,6 +47149,16 @@ SC_WORDS = {  # key (or (type, key)) -> the words under the slider's two ends
     "fade_height": ("low", "high"), "fade_soft": ("hard line", "fading all the way"),
     "fade_runs": ("an even line", "streaky runs"),
     "drape": ("stiff", "soft"), "bend_size": ("small bumps", "broad bends"),
+    "dust": ("sparse", "packed"), "dust_size": ("fine", "coarse"), "dust_dark": ("all light", "all dark"),
+    "dust_spread": ("little clusters", "even"), "hairs": ("none", "lots"), "hair_length": ("short", "long"),
+    "hair_width": ("fine", "thick"), "hair_curl": ("straight", "loops"), "hair_kink": ("smooth", "wiggly"),
+    "hair_light": ("all dark", "all light"), "fibres": ("none", "lots"), "fibre_length": ("short", "long"),
+    "fibre_width": ("fine", "thick"), "fibre_curl": ("straight", "loops"), "dust_clump": ("even", "dust bunnies"),
+    "dust_clump_size": ("close together", "far apart"), "meshes": ("sparse", "packed"),
+    "mesh_scale": ("smaller", "bigger"), "mesh_scale_var": ("all alike", "varied"),
+    "mesh_spin": ("as modelled", "any way"), "mesh_tilt": ("upright", "tipped over"),
+    "mesh_align": ("world up", "surface normal"), "mesh_sink": ("on top", "half buried"),
+    "mesh_gap": ("may overlap", "never touching"),
 }
 _SC_DRAWING = ("Drawing", True, ["draw_width", "draw_falloff", "draw_follow"])
 _SC_WHERE = ["slope"] + _SC_TO_KEYS + ["patchiness", "patch_size"]
@@ -46461,6 +47207,17 @@ SC_LAYOUT = {  # type -> [(section title or "" for the main grid, expanded, keys
                ("Where it gathers", True, _SC_WHERE + ["mess"]),
                ("Clusters", False, ["speck_spread", "size_var"]),
                ("UVs", False, ["stacks", "stack_layout"])],
+    "Dust": [("", True, ["detail", "coverage", "spread", "dust", "dust_size", "hairs", "hair_length", "fibres",
+                         "fibre_length", "curves"]),
+             ("Colours", True, ["dust_dark", "hair_light"]),
+             ("Clumping", True, ["dust_clump", "dust_clump_size"]),
+             ("Where it gathers", True, _SC_WHERE + ["mess"]),
+             ("Hairs and fibres", False, ["hair_width", "hair_curl", "hair_kink", "fibre_width", "fibre_curl"]),
+             ("Specks", False, ["dust_spread", "size_var"]),
+             ("UVs", False, ["stacks", "stack_layout"])],
+    "Custom meshes": [("", True, ["coverage", "spread", "meshes", "mesh_scale", "mesh_scale_var", "mesh_gap"]),
+                      ("How they sit", True, ["mesh_align", "mesh_tilt", "mesh_spin", "mesh_sink"]),
+                      ("Where it gathers", True, _SC_WHERE + ["mess"])],
     "Ivy": [("", True, ["detail", "vines", "vines_by", "vine_spacing", "length", "climb", "climb_var", "wander",
                         "branching", "leaf_size", "leaf_density"]),
             ("Stems and leaves", False, ["gravity", "stem_width", "leaf_var"]),
@@ -47601,12 +48358,92 @@ class ScatterPanel(QtWidgets.QWidget):
         outer.addWidget(self.status)
         self._refresh()
 
+    def _source_box(self):
+        """Custom meshes: the layer's picked meshes (each row a variant) and
+        the buttons to add / remove them."""
+        sec = self.src_sec = Section("Meshes to scatter", expanded=True)
+        self.src_list = QtWidgets.QListWidget()
+        self.src_list.setMaximumHeight(110)
+        self.src_list.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        self.src_list.setToolTip("The layer's variants: each copy picks one at random. 'As one' rows are several "
+                                 "meshes placed together as they sat.")
+        sec.add_full(self.src_list)
+        sep = secondary_button("Add as Separate", "Each selected mesh (or each mesh in a selected group) becomes a "
+                                                  "variant of its own: copies pick one at random (one Ctrl+Z).")
+        sep.clicked.connect(lambda *_: self.add_sources(False))
+        one = secondary_button("Add as One", "The selected meshes become one variant, copied together as they sit "
+                                             "(a rock with its moss, a twig with its leaves) (one Ctrl+Z).")
+        one.clicked.connect(lambda *_: self.add_sources(True))
+        rem = secondary_button("Remove", "Take the variants picked in the list out of the layer (one Ctrl+Z).")
+        rem.clicked.connect(lambda *_: self.remove_sources())
+        pick = secondary_button("Select", "Select the meshes of the variants picked in the list (all with none "
+                                          "picked).")
+        pick.clicked.connect(lambda *_: self.select_sources())
+        sec.add_full(button_row(sep, one))
+        sec.add_full(button_row(rem, pick))
+        self.src_label = hint_label("Copies keep the picked meshes' UVs and shaders, one mesh per material. "
+                                    "Edited a picked mesh? Press Regrow. Keep the picked meshes (hidden is fine) "
+                                    "until you Bake.")
+        sec.add_full(self.src_label)
+        return sec
+
+    def _fill_sources(self, layer):
+        if not hasattr(self, "src_list"):
+            return
+        self.src_list.clear()
+        for i, (label, nodes) in enumerate(sc_source_rows(layer) if layer is not None else []):
+            item = QtWidgets.QListWidgetItem(label)
+            item.setData(QtCore.Qt.UserRole, i)
+            self.src_list.addItem(item)
+
+    def _custom_layer(self):
+        if not (self._alive() and self._lid) or self._type() != SC_CUSTOM:
+            self.set_status("Pick a Custom meshes layer of a scatter group first (Add Layer > Custom meshes).",
+                            level="warn")
+            return False
+        return True
+
+    @ui_safe
+    def add_sources(self, as_one=False):
+        if not self._custom_layer():
+            return
+        nodes = sc_source_meshes(cmds.ls(selection=True, long=True) or [])
+        if not nodes:
+            self.set_status("Select the meshes to scatter (or a group of them) first.", level="warn")
+            return
+        self._structural("Added %d mesh%s%s to" % (len(nodes), "" if len(nodes) == 1 else "es",
+                                                 " as one" if as_one and len(nodes) > 1 else ""),
+                         lambda: sc_set_sources(self._root, self._lid, add=nodes, as_one=as_one))
+
+    @ui_safe
+    def remove_sources(self):
+        if not self._custom_layer():
+            return
+        picked = [i.data(QtCore.Qt.UserRole) for i in self.src_list.selectedItems()]
+        if not picked:
+            self.set_status("Pick the variants to remove in the list.", level="warn")
+            return
+        self._structural("Removed %d variant%s from" % (len(picked), "" if len(picked) == 1 else "s"),
+                         lambda: sc_set_sources(self._root, self._lid, remove=picked))
+
+    @ui_safe
+    def select_sources(self):
+        if not self._custom_layer():
+            return
+        rows = sc_source_rows(self._layer())
+        picked = set(i.data(QtCore.Qt.UserRole) for i in self.src_list.selectedItems())
+        nodes = [n for i, (_, ns) in enumerate(rows) if not picked or i in picked for n in ns]
+        if nodes:
+            cmds.select(nodes, replace=True)
+
     def _type_box(self, typ):
         box = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(box)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
         self.f[typ] = {}
+        if typ == SC_CUSTOM:
+            lay.addWidget(self._source_box())
         where = None
         for title, expanded, keys in SC_LAYOUT[typ]:
             nested = title == _SC_SHAPE[0] and where is not None  # fine detail: inside Where it grows / gathers
@@ -47752,6 +48589,7 @@ class ScatterPanel(QtWidgets.QWidget):
         self._style_rows(typ)
         self._fill_presets()
         self._fill_strokes(layer)
+        self._fill_sources(layer if typ == SC_CUSTOM else None)
 
     # ------------------------------------------------------ drawn strokes
     def _fill_strokes(self, layer):
@@ -48085,6 +48923,10 @@ class ScatterPanel(QtWidgets.QWidget):
         elif n and not root:
             self.next_banner.set_text("Press <b>Scatter on Drawing</b>: a %s group along the %d stroke%s." %
                                       (self.start_type.currentText().lower(), n, "" if n == 1 else "s"))
+        elif root and self._type() == SC_CUSTOM and self._lid and not sc_sources(self._layer()):
+            self.next_banner.set_text("Select the meshes to scatter (rocks, twigs, your own dust...), then <b>Add as "
+                                      "Separate</b> (each its own variant) or <b>Add as One</b> (placed together) "
+                                      "in step 3.", tag="PICK MESHES", tone="active")
         elif root:
             name = (self._layer() or {}).get("name", "")
             self.next_banner.set_text("Editing <b>%s</b>%s. Changes in step 3 show straight away; Add Selected "
@@ -48170,7 +49012,13 @@ class ScatterPanel(QtWidgets.QWidget):
         steps 2 and 3 locked so an edit can't change a group that isn't selected. Picked faces / points
         don't lock (Use Picked Area needs them), nor does Continue editing."""
         return (self._held(root, sel) and not self._unlocked and bool(sel.get("any"))
-                and not (sel.get("points") or sel.get("faces")))
+                and not (sel.get("points") or sel.get("faces")) and not self._picking_sources(sel))
+
+    def _picking_sources(self, sel):
+        """A Custom meshes layer is being edited and plain meshes are picked:
+        the meshes to add to it (Add as Separate / Add as One), so nothing
+        locks."""
+        return bool(self._lid) and not sel.get("baked") and self._type() == SC_CUSTOM
 
     @staticmethod
     def _why_text(sel):
@@ -48186,6 +49034,7 @@ class ScatterPanel(QtWidgets.QWidget):
         bits = []
         for key, word in (("clumps", "moss clumps"), ("bunches", "grass bunches"), ("leaves", "leaves"),
                           ("piles", "piles"), ("tufts", "tufts"), ("jungle", "big leaves"), ("specks", "specks"),
+                          ("dust", "dust specks"), ("hairs", "hairs"), ("fibres", "fibres"), ("copies", "copies"),
                           ("vines", "vines")):
             if rep.get(key):
                 bits.append("%s %s" % (format(rep[key], ","), word))

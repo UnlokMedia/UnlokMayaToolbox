@@ -2156,10 +2156,34 @@
     `_specks` calls its `_shoot` per moss speck; `_dirt` is a jagged flat
     fan (5-9 sides, slight dome, disc UVs) lifted 0.2 mm. The slope cut is
     `cos(limit) - 1e-6`, so a limit of 90 keeps upright faces.
+  - **Dust, hairs, fibres** (the user, 2026-12-22: "small scale dust, hairs,
+    fibres, plenty of control"): layer type "Dust", debris kinds 9 / 10 / 11,
+    keys `dust*`, `hair*`, `fibre*`, `dust_clump`, `dust_clump_size` (amounts
+    0 in `DEBRIS_DEFAULTS`). Parts dustLight / dustDark / hairDark /
+    hairLight / fibreCloth. `_dust` lays `DUST_PER_SPOT` crumbs per spot;
+    `_hair` walks a thin flat ribbon both ways over the surface from its
+    middle (`DUST_SEGS` by Detail), with a bend that varies along it (one
+    fixed bend made near-perfect circles). Clumping pulls spots together;
+    clumped hairs lie in a low mound, never over 0.08 of their own length
+    (more stood them up in hoops). `SC_FINE_TYPES` (Specks, Dust) are never
+    ground for the layers above. Light dust ~21k verts on a 4 x 4 m yard,
+    the fullest presets ~180k.
+  - **Custom meshes** (same day: "select a bunch of meshes and either 'add
+    all as separate' or 'add as one mesh' ... then scatter from those"):
+    layer type `SC_CUSTOM`, debris kind 12, keys `meshes`, `mesh_*`.
+    `layer["src"]` = [[uuid, ...], ...]: each entry is one variant (Add as
+    One = several uuids in an entry), edited by `sc_set_sources`. Copies are
+    merged into one plain mesh per material + shader (`mesh_scatter_build`,
+    no node per copy), keeping the picks' UVs (not moved into the group's
+    tiles), shaders and hard edges. The picks are never grown on. Moving
+    or editing a pick isn't followed live: Regrow clears `_MI_SRC`; the
+    counts keep the picks' keys, so a changed pick refuses the readback.
+    Picks are needed until Bake. The CAN'T EDIT cover stays off when plain
+    meshes are picked with a Custom meshes layer open (`_picking_sources`).
+    A new layer is empty until something is added.
   - `_mi_drop_repeats` cleans faces that repeat a vertex (the moss bed
     makes a few on the porch scene; Maya drops them and `assignUVs` fails).
-  - Not done (phases agreed with the user): bundles / variants per layer (palm, jungle foliage, pine cones; the
-    user's own meshes as a layer type) (4), group presets (5); converting
+  - Not done (phases agreed with the user): bundles / variants per layer (palm, jungle foliage, pine cones) (4), group presets (5); converting
     an old mossPatch / ivy / debris group into a scatter group.
   - Tests: `tests/test_scatter.py`, `tests/gui_scatter.py` (pictures in
     `tests/_out/scatter`). Mat: `tests/test_moss_mat.py` (quads, rolled
@@ -3861,6 +3885,9 @@ the output folder. The Roof tool's GUI test is `tests/run_gui_thatch_roof.mel`
 `cmds.redo()` sends no Redo event, so GUI tests call `_rebuild_stale()`.
 Corrugated metal: `tests/test_corrugated_roof.py`. Clay tiles: `tests/test_tile_roof.py`.
 Moss and Ivy: `tests/test_moss_ivy.py`. Scatter: `tests/test_scatter.py`, GUI `tests/run_gui_scatter.mel`.
+Scatter Dust and Custom meshes: `tests/test_scatter_dust_custom.py` (`UNLOK_OLD_TOOLBOX` an older copy: the
+other layer types build the same), pictures from GUI `tests/run_gui_dust_custom_pics.mel` (`tests/_out/dust_custom`;
+can leave Maya open after quitting too).
 Scatter influence paint: `tests/test_scatter_paint.py`, GUI `tests/run_gui_scatter_paint.mel` (its
 pictures read the viewport back instead of playblasting, which empties the undo queue its Ctrl+Z checks need).
 Scatter Pause, panel side (every field of every layer type while paused, a moss slider dragged and let go: nothing
