@@ -6,7 +6,7 @@ Two Scatter layer types for set dressing: **Dust** (fine dust, loose hairs and f
 
 ![Dust on a cassette recorder](images/dust_hero.jpg)
 
-*Dust layer, preset "Close-up: settled dust (small props)", with depth of field. Every speck and fibre is geometry from the tool. Exported from Maya as Alembic and rendered in Blender Cycles; the shaders and lights are not part of the toolbox.*
+*Dust layer, preset "Close-up: settled dust (small props)", with depth of field. Every speck and fibre is geometry from the tool. Exported from Maya as Alembic and rendered in Blender Cycles, with the hairs and fibres smoothed at render time; the shaders and lights are not part of the toolbox.*
 
 ## Example: a dusty prop in close-up
 
@@ -21,7 +21,7 @@ Two Scatter layer types for set dressing: **Dust** (fine dust, loose hairs and f
 3. Pick the preset **Close-up: settled dust (small props)**.
 4. Lower **Slope limit** to about 45, so dust settles on top and not down the sides.
 5. Select the table top around the prop and make a second scatter group with a thinner dust (here 220,000 specks, 7,000 fibres and 400 hairs per m2).
-6. Assign your shaders to the parts (table below) and render.
+6. Assign your shaders to the parts (table below) and render. For extreme close-ups, smooth the hair and fibre meshes at render time (subdivision, 2 or 3 steps): the tool keeps them light, so tight curls can show slight corners. Smoothing also thins them by about a third, so raise **Hair width** and **Fibre width** a little if you need to.
 
 What makes the shot work:
 
