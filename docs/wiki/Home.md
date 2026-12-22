@@ -70,6 +70,7 @@ Each layer is its own mesh. Click a layer in the panel's **Layers** list, or cli
   - [Basic flow](Scatter.md#basic-flow)
   - [Work light, then add detail](Scatter.md#work-light-then-add-detail)
   - [Controlling where it grows](Scatter.md#controlling-where-it-grows): blockers, slope limit, wall tops, patches
+- [Dust, hairs and your own meshes](Dust.md): a close-up example, room presets, custom meshes
 - [Roof](Roof.md): palm, thatch and other roofs
   - [Basic flow](Roof.md#basic-flow)
   - [Presets and Reset](Roof.md#presets)

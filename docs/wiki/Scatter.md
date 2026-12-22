@@ -8,6 +8,8 @@ of **layers**, each with its own settings.
 
 ![Moss carpet](images/scatter_moss_carpet.png)
 
+Dust, hairs, fibres and scattering your own meshes have [their own page](Dust.md).
+
 ## Basic flow
 
 1. Select the meshes (or a whole group) to grow on.
