@@ -2168,6 +2168,14 @@
     (more stood them up in hoops). `SC_FINE_TYPES` (Specks, Dust) are never
     ground for the layers above. Light dust ~21k verts on a 4 x 4 m yard,
     the fullest presets ~180k.
+    **Close-up detail** (same day; the user's macro photo of dust: solid
+    lumps catching a low sun, curled fibres, some arching off the
+    surface): `dust_round` (`_grain`: three jagged rings and a cap),
+    `hair_round` (4-sided tubes; `_sc_tube_ribbon` turns them back into
+    ribbons for Curves), `hair_lift` (`_hair_arch`); all 0 / off = the flat
+    build unchanged. Preset "Close-up: settled dust (small props)" is
+    450k specks a square metre: a live edit past `DUST_WARN` specks raises
+    ScatterTooBig (the moss guard), so a room pauses instead of hanging.
   - **Custom meshes** (same day: "select a bunch of meshes and either 'add
     all as separate' or 'add as one mesh' ... then scatter from those"):
     layer type `SC_CUSTOM`, debris kind 12, keys `meshes`, `mesh_*`.
@@ -3886,7 +3894,7 @@ the output folder. The Roof tool's GUI test is `tests/run_gui_thatch_roof.mel`
 Corrugated metal: `tests/test_corrugated_roof.py`. Clay tiles: `tests/test_tile_roof.py`.
 Moss and Ivy: `tests/test_moss_ivy.py`. Scatter: `tests/test_scatter.py`, GUI `tests/run_gui_scatter.mel`.
 Scatter Dust and Custom meshes: `tests/test_scatter_dust_custom.py` (`UNLOK_OLD_TOOLBOX` an older copy: the
-other layer types build the same), pictures from GUI `tests/run_gui_dust_custom_pics.mel` (`tests/_out/dust_custom`;
+other layer types build the same; `UNLOK_ONLY` unchanged / dust / closeup / custom / panel), pictures from GUI `tests/run_gui_dust_custom_pics.mel` (`tests/_out/dust_custom`;
 can leave Maya open after quitting too).
 Scatter influence paint: `tests/test_scatter_paint.py`, GUI `tests/run_gui_scatter_paint.mel` (its
 pictures read the viewport back instead of playblasting, which empties the undo queue its Ctrl+Z checks need).

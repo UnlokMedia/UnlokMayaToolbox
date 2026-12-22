@@ -80,7 +80,7 @@ def group(tb, grp, typ, over, clean=True):
 
 def unchanged(tb):
     old = load(OLD)
-    for typ in old["SC_TYPES"]:
+    for typ in [t for t in old["SC_TYPES"] if t != "Custom meshes"]:  # (empty until meshes are picked)
         got = []
         for t in (old, tb):
             grp = yard()
@@ -94,6 +94,8 @@ def dust(tb):
     check("every quick pick names a preset", all(q is None or (q[2] in tb["SC_PRESETS"][q[1]] and
           q[3] in tb["SC_PRESETS"][q[1]]) for q in tb["SC_QUICK"]))
     for name in tb["SC_PRESETS"]["Dust"]:
+        if name.startswith("Close-up"):
+            continue  # (for a small prop: closeup())
         grp = yard()
         tb["mi_clear_caches"]()
         t0 = time.time()
@@ -162,6 +164,56 @@ def dust(tb):
           and "hairs_light" not in parts_of(tb, root, lid))
     tb["bake_scatter"]([root])
     check("bakes", not tb["is_scatter"](root))
+
+
+def closeup(tb):
+    """The macro look: solid grains, round hairs, some arching up; on a small
+    prop, and stopped on a room."""
+    def prop():
+        cmds.file(new=True, force=True)
+        return cmds.ls(cmds.polyCube(w=1.3, h=0.5, d=2.4, sx=2, sz=4, name="prop", ch=False)[0], long=True)[0]
+    name = [n for n in tb["SC_PRESETS"]["Dust"] if n.startswith("Close-up")][0]
+    s = tb["sc_quick_settings"]("Dust", name)
+    tb["mi_clear_caches"]()
+    t0 = time.time()
+    rep = tb["create_scatter_group"]([prop()], "Dust", s, select=False)
+    took, root = time.time() - t0, rep["root"]
+    lid = tb["sc_data"](root)["layers"][0]["id"]
+    ps = parts_of(tb, root, lid)
+    check("Close-up on a small prop", rep["dust"] > 3000 and rep["fibres"] > 80 and not rep["capped"] and took < 10.0,
+          "%.2f s, dust %d hairs %d fibres %d, %d verts" % (
+              took, rep["dust"], rep["hairs"], rep["fibres"], sum(cmds.polyEvaluate(n, vertex=True) for n in ps.values())))
+    hs = [p[1] - 0.25 for p in pts_of(ps["dust"])]
+    check("grains are solid and sit on it", 0.001 < max(hs) < 0.02 and -0.002 < min(hs) < 0.0005, (min(hs), max(hs)))
+    fn = fn_of(ps["dust"])
+    caps = [f for f in range(fn.numPolygons) if fn.polygonVertexCount(f) > 4]  # (all wound alike)
+    down = sum(1 for f in caps if fn.getPolygonNormal(f, om.MSpace.kWorld).y < 0.5)
+    check("grains face out", caps and down == 0, (down, len(caps)))
+    fn = fn_of(ps["fibres"])
+    P, bad = fn.getPoints(om.MSpace.kWorld), 0
+    for f in range(0, fn.numPolygons, 7):  # a tube's face points away from the middle of its segment
+        v = fn.getPolygonVertices(f)
+        a = min(v) // 4 * 4
+        mid = sum((om.MVector(P[i]) for i in range(a, a + 8)), om.MVector()) / 8.0
+        fc = sum((om.MVector(P[i]) for i in v), om.MVector()) / 4.0
+        bad += (fc - mid) * om.MVector(fn.getPolygonNormal(f, om.MSpace.kWorld)) <= 0
+    check("round hairs face out", bad < 0.01 * fn.numPolygons, (bad, fn.numPolygons))
+    up = max(p[1] - 0.25 for p in pts_of(ps["fibres"]))
+    n = rep["fibres"] + rep["hairs"]
+    rep = tb["sc_update"](root, lid, {"hair_lift": 0.0})
+    flat = max(p[1] - 0.25 for p in pts_of(parts_of(tb, root, lid)["fibres"]))
+    check("Lift arches fibres up, 0 lies flat", up > 0.01 and flat < 0.003, (up, flat))
+    check("Lift keeps the amount", rep["fibres"] + rep["hairs"] == n)
+    tb["sc_update"](root, lid, {"curves": True})
+    crv = cmds.listRelatives(root, allDescendents=True, type="nurbsCurve") or []
+    check("Curves reads round hairs too", len(crv) == n, (len(crv), n))
+    grp = yard()
+    _, root, lid = group(tb, grp, "Dust", {})
+    t0 = time.time()
+    rep = tb["sc_update"](root, lid, dict(tb["SC_PRESETS"]["Dust"][name]))
+    check("on a whole room it stops instead of hanging", rep.get("stopped") and time.time() - t0 < 10.0,
+          "%.1f s, %s" % (time.time() - t0, rep.get("stopped")))
+    tb["_SC_HOLD"]["on"] = False
 
 
 def picks():
@@ -344,7 +396,7 @@ def panel(tb):
 try:
     TB = load(TOOLBOX)
     only = [x for x in os.environ.get("UNLOK_ONLY", "").split(",") if x]
-    for fn in ([unchanged] if OLD else []) + [dust, custom, panel]:
+    for fn in ([unchanged] if OLD else []) + [dust, closeup, custom, panel]:
         if only and fn.__name__ not in only:
             continue
         try:

@@ -839,7 +839,7 @@ you tune them.
    meshes or groups selected when you start drawing) or *Everything*
    (baked scatter too).
 2. **Layers:** **Add Layer** of any type (Moss, Grass, Leaves, Leaf piles,
-   Jungle leaves, Moss tufts, Specks, Ivy); two of a type are fine (a moss that keeps to flat
+   Jungle leaves, Moss tufts, Specks, Dust, Custom meshes, Ivy); two of a type are fine (a moss that keeps to flat
    rooftops and a second, sparse one that grows anywhere). Tick a layer to
    turn it on or off, double-click to rename, **Duplicate** (a new seed),
    **Delete**, **Up** / **Down**. Each is one Ctrl+Z. To say where a layer
@@ -1048,12 +1048,30 @@ gathers* weights, a picked area), per square metre where they gather:
   flakes (their own part, `dirtSpeck`; the moss bits are `mossSpeck`).
   Slope limit 90 by default, so they stick to upright glass and walls too,
   both faces of a pane.
+- *Dust*: fine dust, loose hairs and fibres lying on the surface, each with
+  its own amount per square metre, size, length and *Curl*. *Dark specks*
+  and *Light hairs* mix the colours (each colour is its own part:
+  `dustLight`, `dustDark`, `hairDark`, `hairLight`, `fibreCloth`).
+  *Clumping* draws it into dust bunnies. **Close-up detail** is for macro
+  shots: *Grain thickness* makes specks solid grains, *Round hairs* makes
+  hairs tubes, and *Lift* lets some arch off the surface.
+- *Custom meshes*: your own meshes as the scatter. Select them and press
+  **Add as Separate** (each scatters on its own) or **Add as One** (they
+  scatter together as a clump), then set *Copies / m2*, *Scale*, *Spin*,
+  *Tilt*, *Sink* and *Spacing*. Copies are merged into one plain mesh per
+  material, with your UVs, shaders and hard edges. Press Regrow after
+  editing a picked mesh, and keep the originals (hidden is fine) until you
+  Bake.
 Presets: Grass: Dry grass, Grass mat, Sparse tufts. Leaves: Dead leaves,
 Autumn carpet, A few strays. Leaf piles: Leaf piles, Gutters and wall
 bases, Big heaps. Jungle leaves: Fallen jungle leaves, Fresh and green, Dry
 and torn, Single big leaves, Palm fronds. Moss tufts: Moss tufts, Crevice
 tufts. Specks: Moss and dirt specks, Dirty glass, Fallen moss bits, A few
-specks.
+specks. Dust: Light dust, Dusty floor, Corners and skirting, Dust bunnies,
+Stray hairs, Pet hair, Lint and fibres, Fine grime, Close-up: settled dust
+(small props only: on a whole room it stops and pauses instead of
+growing millions of grains). Custom meshes: Sparse, Scattered, Dense
+touching, Upright, Tumbled, Along walls.
 
 **Detail** is how close the camera gets, and how heavy the moss is:
 

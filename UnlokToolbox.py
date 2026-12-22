@@ -33454,7 +33454,7 @@ DEBRIS_DEFAULTS = {
     # older Debris groups build exactly as before
     "dust": 0.0, "dust_size": 0.0012, "dust_dark": 0.35, "dust_spread": 0.03, "hairs": 0.0, "hair_length": 0.04,
     "hair_width": 0.0003, "hair_curl": 0.6, "hair_kink": 0.2, "hair_light": 0.3, "fibres": 0.0,
-    "fibre_length": 0.012, "fibre_width": 0.0005, "fibre_curl": 1.0, "dust_clump": 0.0, "dust_clump_size": 0.15,
+    "fibre_length": 0.012, "fibre_width": 0.0005, "fibre_curl": 1.0, "dust_round": 0.0, "hair_round": False, "hair_lift": 0.0, "dust_clump": 0.0, "dust_clump_size": 0.15,
     # Custom meshes (copies of the user's own meshes): copies per square metre 0 here
     "meshes": 0.0, "mesh_scale": 1.0, "mesh_scale_var": 0.3, "mesh_spin": 1.0, "mesh_tilt": 10.0,
     "mesh_align": 0.7, "mesh_sink": 0.05, "mesh_gap": 0.5,
@@ -39528,6 +39528,7 @@ DEBRIS_GATHER = {1: 0.5, 2: 1.5, 3: 3.0, 4: 1.0, 5: 2.0, 6: 0.6, 7: 0.3, 8: 0.6,
                  12: 0.6}
 # crowd into creases (then dust, hairs, fibres, custom meshes)
 DUST_SEGS = {"Proxy": 4, "Normal": 10, "High": 16, "Hero": 24}  # a hair's / fibre's segments (more when curly)
+DUST_WARN = 250000  # a live edit that would lay more specks (a hair counts as four) stops before it: Play grows it
 DUST_PER_SPOT = 6  # dust specks round each spot (Dust / m2 counts specks, not spots)
 # Big jungle leaves (the user, 2026-11-04: "instead of piles of small leaves ... large jungle leaves, like one or
 # two or three of them at a time ... the size of a whole small leaf pile"). Detail: blade rows, columns, frond
@@ -40381,6 +40382,11 @@ class _DebrisBuild(object):
             w = weight(i, cand, row[0])
             if w > 0.0:
                 ws.append((i, cand, row, w))
+        if kind in (9, 10, 11) and _MI_BUDGET["on"]:  # a close-up amount on a whole room: don't lock Maya up
+            est = dens * self.per * sum(x[3] for x in ws) * (DUST_PER_SPOT if kind == 9 else 4)
+            if est > DUST_WARN:
+                raise ScatterTooBig("about %s %s: lower the amount per m2, or pick a smaller area" % (
+                    format(int(est / (1 if kind == 9 else 4)), ","), {9: "dust specks", 10: "hairs"}.get(kind, "fibres")))
         for i, cand, row, w in ws:
             r = _rand12(self.seed, i, kind, 61)
             count = int(dens * self.per * w + r[0])
@@ -40392,7 +40398,9 @@ class _DebrisBuild(object):
                 continue  # under something resting on the surface
             t1, t2 = _mi_frame(n)
             for q in range(count):
-                rr = _rand12(self.seed, i * 16 + q, kind, 67)
+                # (past 16 a candidate - thick dust - its own randoms, not the next candidate's again)
+                rr = _rand12(self.seed, i * 16 + q, kind, 67) if q < 16 or kind < 9 else \
+                    _rand12(self.seed, i * 16 + q % 16, kind + 1000 * (q // 16), 67)
                 x, y = (rr[0] - 0.5) * step, (rr[1] - 0.5) * step
                 c = self.surf.closest((p[0] + t1[0] * x + t2[0] * y, p[1] + t1[1] * x + t2[1] * y,
                                        p[2] + t1[2] * x + t2[2] * y))
@@ -40860,7 +40868,11 @@ class _DebrisBuild(object):
                 self.counts["dust"] += 1
 
     def _crumb(self, mesh, p, n, size, r):
-        """A flat jagged crumb (one polygon) lying on the surface, its UVs a disc."""
+        """A flat jagged crumb (one polygon) lying on the surface, its UVs a
+        disc; a solid grain with Grain thickness."""
+        thick = clamp(float(self.s.get("dust_round", 0.0)), 0.0, 1.0)
+        if thick > 0.0 and not self.proxy:
+            return self._grain(mesh, p, n, size, r, thick)
         sides = 3 if self.proxy else 4 + int(r[4] * 2.999)
         if self._full(mesh, sides):
             return False
@@ -40885,10 +40897,70 @@ class _DebrisBuild(object):
         uvi.extend(range(b, b + sides))
         return True
 
+    def _grain(self, mesh, p, n, size, r, thick):
+        """A solid grain for close-ups (dust_round, Grain thickness; the user,
+        2026-12-22, a macro photo of dust: little lumps that catch the light):
+        three jagged rings (foot, a wide middle, a small top) and a cap, no
+        underside. The top leans a little, so no two catch it alike."""
+        sides = 5 + int(r[4] * 1.999)
+        if self._full(mesh, 3 * sides):
+            return False
+        t1, t2 = _mi_frame(n, r[5] * 6.2832)
+        rad = 0.5 * size
+        aspect = 1.0 + 0.9 * r[9] * r[9]
+        high = size * thick * (0.45 + 0.55 * r[0])
+        lx, ly = 0.35 * rad * (r[1] - 0.5), 0.35 * rad * (r[2] - 0.5)
+        stack = min(self.stacks - 1, int(r[10] * self.stacks))
+        pts, counts, conn, us, vs, uvi = mesh
+        b = len(pts)
+        for i, (w, h) in enumerate(((0.72, -0.08), (1.0, 0.4), (0.5, 1.0))):
+            for j in range(sides):
+                q = _rand12(self.seed, int(r[7] * 1e6) + 16 * i + j, 26, 157)
+                a = 6.2832 * (j + 0.5 * (q[0] - 0.5)) / sides
+                k = rad * w * (0.7 + 0.45 * q[1])
+                x, y = math.cos(a) * k * aspect + lx * i, math.sin(a) * k + ly * i
+                z = high * h * (1.0 if i != 1 else 0.7 + 0.6 * q[2])
+                pts.append((p[0] + t1[0] * x + t2[0] * y + n[0] * z, p[1] + t1[1] * x + t2[1] * y + n[1] * z,
+                            p[2] + t1[2] * x + t2[2] * y + n[2] * z))
+                g = 0.46 - 0.15 * i
+                u, v = self._uv(0.5 + g * math.cos(a), 0.5 + g * math.sin(a), stack)
+                us.append(u)
+                vs.append(v)
+        for i in range(2):
+            for j in range(sides):
+                j2 = (j + 1) % sides
+                f = (b + i * sides + j, b + i * sides + j2, b + (i + 1) * sides + j2, b + (i + 1) * sides + j)
+                counts.append(4)
+                conn.extend(f)
+                uvi.extend(f)
+        counts.append(sides)
+        conn.extend(range(b + 2 * sides, b + 3 * sides))
+        uvi.extend(range(b + 2 * sides, b + 3 * sides))
+        return True
+
+    def _hair_arch(self, L, r):
+        """How a loose hair leaves the surface (hair_lift, Lift): None, or
+        f (0..1 along it) -> height. Most stay down, some arch between their
+        ends, some have one end up in the air."""
+        k = clamp(float(self.s.get("hair_lift", 0.0)), 0.0, 1.0)
+        if k <= 0.0:
+            return None
+        w = _rand12(self.seed, int(r[5] * 1e6), 27, 167)
+        if w[0] > 0.25 + 0.6 * k:
+            return None
+        high = 0.4 * k * L * (0.15 + 0.85 * w[1] * w[1])
+        if w[2] < 0.6:  # an arch, its top off to one side
+            e = 0.6 + 1.1 * w[3]
+            return lambda f: high * math.sin(math.pi * clamp(f, 0.0, 1.0) ** e)
+        if w[3] < 0.5:
+            return lambda f: high * f ** 1.8
+        return lambda f: high * (1.0 - f) ** 1.8
+
     def _hair(self, c, n, r, ci, fibre):
         """A loose hair (hairs per square metre) or fibre (fibres): a thin
-        flat ribbon lying on the surface, never standing up (a clumped one
-        lies over the others in a low mound) - walked over it
+        flat ribbon (Round hairs: a four-sided tube) lying on the surface,
+        never standing up (a clumped one lies over the others in a low
+        mound; with Lift some arch off it) - walked over it
         by closest point from its middle both ways, turning by Curl (an arc
         per hair, loops when high; a clumped one tangles more) with a small
         fast Kink, following the surface over gentle bends and edges, and
@@ -40916,14 +40988,16 @@ class _DebrisBuild(object):
             segs = max(3, segs - 2)
         mesh = self.FB if fibre else (self.HL if r[9] < clamp(float(s.get("hair_light", 0.3)), 0.0, 1.0)
                                       else self.HD)
-        if self._full(mesh, 2 * (segs + 1)):
+        tube = bool(s.get("hair_round")) and not self.proxy
+        if self._full(mesh, (4 if tube else 2) * (segs + 1)):
             return
         step = L / segs
         turn = curl * 3.1416 * (0.3 + 1.0 * r[1]) / segs * (1.0 if r[2] < 0.5 else -1.0)  # an arc, either way
         a = self._along(n, self._gather(ci), (r[0] * 5.31) % 1.0, 1.0) if ci >= 0 else None
         t1, t2 = _mi_frame(n, r[7] * 6.2832)
         d0 = a if a is not None else t1
-        lift = 0.0001 / self.m + 0.5 * width
+        lift = 0.45 * width if tube else 0.0001 / self.m + 0.5 * width  # (a tube lies on it)
+        arch = self._hair_arch(L, r)
         blocked = self.blocked
         half = segs // 2
         sides = []
@@ -40964,14 +41038,31 @@ class _DebrisBuild(object):
             side = _rl_norm(_rl_cross(t, nn), t1)
             f = j / float(last)
             hw = 0.5 * width * (1.0 - 0.55 * abs(2.0 * f - 1.0) ** 3)  # thinner at both ends
-            base = _rl_add(p, _rl_mul(nn, lift + mound * math.sin(math.pi * f)))
+            base = _rl_add(p, _rl_mul(nn, lift + mound * math.sin(math.pi * f) + (arch(f) if arch else 0.0)))
+            if tube:
+                pts.append(_rl_sub(base, _rl_mul(side, hw)))
+                pts.append(_rl_add(base, _rl_mul(nn, hw)))
+                pts.append(_rl_add(base, _rl_mul(side, hw)))
+                pts.append(_rl_sub(base, _rl_mul(nn, hw)))
+                for i in range(5):  # (the seam's column twice)
+                    uu, vv = self._uv(0.02 + 0.015 * i, f, stack)
+                    us.append(uu)
+                    vs.append(vv)
+                continue
             pts.append(_rl_sub(base, _rl_mul(side, hw)))
             pts.append(_rl_add(base, _rl_mul(side, hw)))
             for u in (0.0, 1.0):
                 uu, vv = self._uv(0.02 + 0.06 * u, f, stack)  # a thin column at the left of the tile
                 us.append(uu)
                 vs.append(vv)
-        for j in range(last):
+        ub = len(us) - 5 * len(spine)
+        for j in range(last if tube else 0):
+            for i in range(4):
+                i2 = (i + 1) % 4
+                counts.append(4)
+                conn.extend((b + 4 * j + i, b + 4 * j + i2, b + 4 * j + 4 + i2, b + 4 * j + 4 + i))
+                uvi.extend((ub + 5 * j + i, ub + 5 * j + i + 1, ub + 5 * j + 6 + i, ub + 5 * j + 5 + i))
+        for j in range(0 if tube else last):
             q = (b + 2 * j, b + 2 * j + 1, b + 2 * j + 3, b + 2 * j + 2)  # faces the surface's normal
             counts.append(4)
             conn.extend(q)
@@ -42749,7 +42840,8 @@ SC_TYPES = collections.OrderedDict([
                         ("hairs_light", "hairLight"), ("fibres", "fibreCloth")),
               "keys": SC_DEBRIS_COMMON + ("dust", "dust_size", "dust_dark", "dust_spread", "hairs", "hair_length",
                                           "hair_width", "hair_curl", "hair_kink", "hair_light", "fibres",
-                                          "fibre_length", "fibre_width", "fibre_curl", "dust_clump",
+                                          "fibre_length", "fibre_width", "fibre_curl", "dust_round",
+                                          "hair_round", "hair_lift", "dust_clump",
                                           "dust_clump_size", "curves"),
               "over": {"slope": 50.0, "coverage": 0.85, "patchiness": 0.4, "crevices": 0.5, "edges": 0.2,
                        "creases": 0.8, "dust": 300.0, "hairs": 6.0, "fibres": 20.0}}),
@@ -45351,6 +45443,22 @@ def _sc_write(root, data, placed, meshes):
     return faces
 
 
+def _sc_tube_ribbon(mesh):
+    """Round hairs (_hair's four-sided tubes) as the flat ribbons strand_spines
+    reads: each row's two side points. A mesh that isn't tubes comes back as it is."""
+    pts, counts, conn = mesh[0], mesh[1], mesh[2]
+    if len(pts) % 4 or len(counts) % 4 or len(mesh[3]) * 4 != len(pts) * 5:
+        return mesh
+    keep = [i for i in range(len(pts)) if i % 2 == 0]
+    uv = [5 * (i // 4) + i % 4 for i in keep]
+    quads = []
+    for f in range(0, len(counts), 4):
+        a = conn[4 * f] // 2
+        quads.extend((a, a + 1, a + 3, a + 2))
+    return ([pts[i] for i in keep], [4] * (len(counts) // 4), quads, [mesh[3][i] for i in uv],
+            [mesh[4][i] for i in uv], list(quads))
+
+
 def _sc_strands(root, layer, key, material, mesh, old):
     """A Grass layer with Curves on: its blades as a curves group
     (strand_curves), named like its mesh with _CRV, rewritten only when the
@@ -45364,7 +45472,7 @@ def _sc_strands(root, layer, key, material, mesh, old):
     sig = (id(mesh[0]), len(mesh[0]), len(mesh[1]))
     if old and cmds.objExists(old) and _SC_WROTE.get(wrote) == sig:
         return True
-    strands = strand_spines(mesh)
+    strands = strand_spines(_sc_tube_ribbon(mesh) if sc_settings(layer).get("hair_round") else mesh)
     if not strands:
         if old and cmds.objExists(old):
             cmds.delete(old)
@@ -46575,7 +46683,14 @@ SC_PRESETS = {
         ("Lint and fibres", {"dust": 100.0, "hairs": 0.0, "fibres": 120.0, "fibre_length": 0.008,
                              "fibre_curl": 1.4, "dust_clump": 0.2}),
         ("Fine grime", {"dust": 2500.0, "dust_size": 0.0007, "dust_dark": 0.8, "dust_spread": 0.05, "hairs": 0.0,
-                        "fibres": 0.0, "dust_clump": 0.0})]),
+                        "fibres": 0.0, "dust_clump": 0.0}),
+        # per square metre of a small prop (a macro shot): far too thick for a room
+        ("Close-up: settled dust (small props)", {
+            "dust": 450000.0, "dust_size": 0.00035, "dust_dark": 0.08, "dust_spread": 0.006, "size_var": 0.8,
+            "hairs": 1500.0, "hair_length": 0.03, "hair_width": 0.00008, "hair_curl": 0.5, "hair_kink": 0.1,
+            "hair_light": 0.85, "fibres": 22000.0, "fibre_length": 0.006, "fibre_width": 0.00007, "fibre_curl": 1.3,
+            "dust_round": 0.7, "hair_round": True, "hair_lift": 0.5, "coverage": 1.0, "patchiness": 0.0,
+            "dust_clump": 0.0, "detail": "High"})]),
     "Custom meshes": collections.OrderedDict([
         ("Sparse", {"meshes": 2.0, "mesh_gap": 0.5}),
         ("Scattered", {"meshes": 8.0, "mesh_gap": 0.6}),
@@ -46926,7 +47041,7 @@ SC_FIELDS = {
     "speck_spread": ("Cluster spread", _scf(0.0, 0.5, 0.0, 0.05, 3, 0.001),
                      "How far a cluster's specks spread, in metres."),
     # dust, hairs and fibres
-    "dust": ("Dust / m2", _scf(0.0, 20000.0, 0.0, 2000.0, 0, 10.0),
+    "dust": ("Dust / m2", _scf(0.0, 1000000.0, 0.0, 2000.0, 0, 10.0),
              "Dust specks per square metre: tiny flat crumbs lying on the surface (a few points each)."
              + _SC_DENS_TIP),
     "dust_size": ("Speck size", _scf(0.0001, 0.02, 0.0002, 0.005, 4, 0.0001),
@@ -46935,7 +47050,7 @@ SC_FIELDS = {
                   "How many specks are dark grime (their own part, dustDark); the rest are light dust (dustLight)."),
     "dust_spread": ("Speck spread", _scf(0.0, 0.5, 0.0, 0.1, 3, 0.002),
                     "How far the specks round each spot spread, in metres (small = little clusters, big = even)."),
-    "hairs": ("Hairs / m2", _scf(0.0, 2000.0, 0.0, 100.0, 1, 0.5),
+    "hairs": ("Hairs / m2", _scf(0.0, 100000.0, 0.0, 100.0, 1, 0.5),
               "Loose hairs per square metre: thin flat ribbons lying on the surface, never standing up."
               + _SC_DENS_TIP),
     "hair_length": ("Hair length", _scf(0.001, 0.5, 0.005, 0.15, 3, 0.001), "How long a hair is, in metres."),
@@ -46949,7 +47064,7 @@ SC_FIELDS = {
                   "Small, quick wiggles along hairs and fibres (fibres always have some)."),
     "hair_light": ("Light hairs", _scf(0.0, 1.0, 0.0, 1.0, 2, 0.05),
                    "How many hairs are light / grey (their own part, hairLight); the rest are dark (hairDark)."),
-    "fibres": ("Fibres / m2", _scf(0.0, 5000.0, 0.0, 300.0, 1, 1.0),
+    "fibres": ("Fibres / m2", _scf(0.0, 200000.0, 0.0, 300.0, 1, 1.0),
                "Fibres per square metre: short kinked bits of lint and cloth (their own part, fibreCloth), lying "
                "flat." + _SC_DENS_TIP),
     "fibre_length": ("Fibre length", _scf(0.001, 0.2, 0.002, 0.05, 3, 0.001),
@@ -46957,6 +47072,14 @@ SC_FIELDS = {
     "fibre_width": ("Fibre width", _scf(0.00002, 0.005, 0.00005, 0.002, 5, 0.00001),
                     "How wide a fibre is, in metres."),
     "fibre_curl": ("Fibre curl", _scf(0.0, 3.0, 0.0, 3.0, 2, 0.05), "How much each fibre bends and loops."),
+    "dust_round": ("Grain thickness", _scf(0.0, 1.0, 0.0, 1.0, 2, 0.05),
+                   "0 = flat crumbs, the lightest. Up = solid little grains that catch the light and throw shadows, "
+                   "for close-ups (about 3x the points)."),
+    "hair_round": ("Round hairs", lambda: CheckField("for close-ups"),
+                   "Hairs and fibres as thin round tubes instead of flat ribbons (twice the points)."),
+    "hair_lift": ("Lift", _scf(0.0, 1.0, 0.0, 1.0, 2, 0.05),
+                  "Some hairs and fibres arch off the surface or hold an end up in the air: 0 = all lie flat, "
+                  "1 = most of them, up to about 0.4 of their length high."),
     "dust_clump": ("Clumping", _scf(0.0, 1.0, 0.0, 1.0, 2, 0.05),
                    "How much the dust, hairs and fibres draw together into little clumps (dust bunnies): 0 = "
                    "even, 1 = nearly all in clumps. Hairs in a clump tangle. The amount stays the same."),
@@ -47153,7 +47276,8 @@ SC_WORDS = {  # key (or (type, key)) -> the words under the slider's two ends
     "dust_spread": ("little clusters", "even"), "hairs": ("none", "lots"), "hair_length": ("short", "long"),
     "hair_width": ("fine", "thick"), "hair_curl": ("straight", "loops"), "hair_kink": ("smooth", "wiggly"),
     "hair_light": ("all dark", "all light"), "fibres": ("none", "lots"), "fibre_length": ("short", "long"),
-    "fibre_width": ("fine", "thick"), "fibre_curl": ("straight", "loops"), "dust_clump": ("even", "dust bunnies"),
+    "fibre_width": ("fine", "thick"), "fibre_curl": ("straight", "loops"), "dust_round": ("flat", "solid grains"),
+    "hair_lift": ("lying flat", "arching up"), "dust_clump": ("even", "dust bunnies"),
     "dust_clump_size": ("close together", "far apart"), "meshes": ("sparse", "packed"),
     "mesh_scale": ("smaller", "bigger"), "mesh_scale_var": ("all alike", "varied"),
     "mesh_spin": ("as modelled", "any way"), "mesh_tilt": ("upright", "tipped over"),
@@ -47213,6 +47337,7 @@ SC_LAYOUT = {  # type -> [(section title or "" for the main grid, expanded, keys
              ("Clumping", True, ["dust_clump", "dust_clump_size"]),
              ("Where it gathers", True, _SC_WHERE + ["mess"]),
              ("Hairs and fibres", False, ["hair_width", "hair_curl", "hair_kink", "fibre_width", "fibre_curl"]),
+             ("Close-up detail", True, ["dust_round", "hair_round", "hair_lift"]),
              ("Specks", False, ["dust_spread", "size_var"]),
              ("UVs", False, ["stacks", "stack_layout"])],
     "Custom meshes": [("", True, ["coverage", "spread", "meshes", "mesh_scale", "mesh_scale_var", "mesh_gap"]),
