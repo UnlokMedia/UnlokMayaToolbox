@@ -184,6 +184,13 @@ def closeup(tb):
           "%.2f s, dust %d hairs %d fibres %d, %d verts" % (
               took, rep["dust"], rep["hairs"], rep["fibres"], sum(cmds.polyEvaluate(n, vertex=True) for n in ps.values())))
     hs = [p[1] - 0.25 for p in pts_of(ps["dust"])]
+    cells = {}
+    for p in pts_of(ps["dust"])[::15]:  # the prop's top in 2 cm squares
+        if p[1] > 0.24:
+            k = (max(0, min(5, int((p[0] + 0.65) / 0.2166))), max(0, min(11, int((p[2] + 1.2) / 0.2))))
+            cells[k] = cells.get(k, 0) + 1
+    lo, mean = min(cells.values()), sum(cells.values()) / 72.0
+    check("even cover, no bare squares", len(cells) == 72 and lo > 0.3 * mean, (len(cells), lo, round(mean, 1)))
     check("grains are solid and sit on it", 0.001 < max(hs) < 0.02 and -0.002 < min(hs) < 0.0005, (min(hs), max(hs)))
     fn = fn_of(ps["dust"])
     caps = [f for f in range(fn.numPolygons) if fn.polygonVertexCount(f) > 4]  # (all wound alike)

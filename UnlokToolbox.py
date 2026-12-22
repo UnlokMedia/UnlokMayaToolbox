@@ -39529,6 +39529,8 @@ DEBRIS_GATHER = {1: 0.5, 2: 1.5, 3: 3.0, 4: 1.0, 5: 2.0, 6: 0.6, 7: 0.3, 8: 0.6,
 # crowd into creases (then dust, hairs, fibres, custom meshes)
 DUST_SEGS = {"Proxy": 4, "Normal": 10, "High": 16, "Hero": 24}  # a hair's / fibre's segments (more when curly)
 DUST_WARN = 250000  # a live edit that would lay more specks (a hair counts as four) stops before it: Play grows it
+DUST_SPOTS = 1500  # candidates at least, however small the prop
+DUST_WIDE = 2.6  # ... and how far each spreads, in spots' spacings
 DUST_PER_SPOT = 6  # dust specks round each spot (Dust / m2 counts specks, not spots)
 # Big jungle leaves (the user, 2026-11-04: "instead of piles of small leaves ... large jungle leaves, like one or
 # two or three of them at a time ... the size of a whole small leaf pile"). Detail: blade rows, columns, frond
@@ -40308,7 +40310,11 @@ class _DebrisBuild(object):
         self.mat = clamp(float(s.get("pile_mat", 0.0)), 0.0, 1.0)  # Matted: piles dense, flat-lying, fine
         self.capped = False
         fs = _debris_field(s)
-        self.R = DEBRIS_FIELD_R / m
+        if any(float(s.get(k, 0.0)) > 0.0 for k in ("dust", "hairs", "fibres")):
+            # dust on a small prop: enough candidates for an even cover (a room's few left bare squares on it)
+            fs["clump_size"] = min(DEBRIS_FIELD_R, m * math.sqrt(sampler.total * 4.5 / (math.pi * DUST_SPOTS)))
+        self.small = fs["clump_size"] < DEBRIS_FIELD_R  # dust on a small prop
+        self.R = fs["clump_size"] / m
         _, self.cands, self.rows = _moss_margins(surf, sampler, fs, seeds, faces, draw)
         self.creases = clamp(float(s["creases"]), 0.0, 2.0)
         self.gat, self.ggrid, self.gcell = _mi_gather(surf, sampler, fs, self.R, self.cands) if self.creases else \
@@ -40350,6 +40356,8 @@ class _DebrisBuild(object):
             return out
         dens = density * self.m * self.m  # per square scene unit
         step = math.sqrt(self.per)
+        # dust on a small prop: spots' squares overlap (one each, laid at random, leaves a third of it bare)
+        wide = step * DUST_WIDE if kind in (9, 10, 11) and self.small else 0.0
         lim = float(self.s["slope"])
         cut = math.cos(math.radians(min(90.0, lim + 15.0))) - 1e-6  # past Slope limit + 15 degrees: never
         blocked = self.blocked
@@ -40401,9 +40409,14 @@ class _DebrisBuild(object):
                 # (past 16 a candidate - thick dust - its own randoms, not the next candidate's again)
                 rr = _rand12(self.seed, i * 16 + q, kind, 67) if q < 16 or kind < 9 else \
                     _rand12(self.seed, i * 16 + q % 16, kind + 1000 * (q // 16), 67)
-                x, y = (rr[0] - 0.5) * step, (rr[1] - 0.5) * step
-                c = self.surf.closest((p[0] + t1[0] * x + t2[0] * y, p[1] + t1[1] * x + t2[1] * y,
-                                       p[2] + t1[2] * x + t2[2] * y))
+                x, y = (rr[0] - 0.5) * (wide or step), (rr[1] - 0.5) * (wide or step)
+                at = (p[0] + t1[0] * x + t2[0] * y, p[1] + t1[1] * x + t2[1] * y, p[2] + t1[2] * x + t2[2] * y)
+                c = self.surf.closest(at)
+                if wide and c is not None:  # past an edge: not snapped back into a line along it
+                    d = _rl_sub(at, c[1])
+                    k = _rl_dot(d, c[2])
+                    if _rl_dot(d, d) - k * k > 0.04 * step * step:
+                        continue
                 if c is None or _rl_dot(c[2], n) < 0.3 or c[2][1] < cut:  # snapped onto a face turned away
                     continue
                 if blocked is not None and blocked(c[1]):  # jittered into a blocker
@@ -46686,9 +46699,9 @@ SC_PRESETS = {
                         "fibres": 0.0, "dust_clump": 0.0}),
         # per square metre of a small prop (a macro shot): far too thick for a room
         ("Close-up: settled dust (small props)", {
-            "dust": 450000.0, "dust_size": 0.00035, "dust_dark": 0.08, "dust_spread": 0.006, "size_var": 0.8,
-            "hairs": 1500.0, "hair_length": 0.03, "hair_width": 0.00008, "hair_curl": 0.5, "hair_kink": 0.1,
-            "hair_light": 0.85, "fibres": 22000.0, "fibre_length": 0.006, "fibre_width": 0.00007, "fibre_curl": 1.3,
+            "dust": 900000.0, "dust_size": 0.00022, "dust_dark": 0.08, "dust_spread": 0.006, "size_var": 0.8,
+            "hairs": 1500.0, "hair_length": 0.03, "hair_width": 0.00006, "hair_curl": 0.5, "hair_kink": 0.1,
+            "hair_light": 0.85, "fibres": 22000.0, "fibre_length": 0.006, "fibre_width": 0.00005, "fibre_curl": 1.3,
             "dust_round": 0.7, "hair_round": True, "hair_lift": 0.5, "coverage": 1.0, "patchiness": 0.0,
             "dust_clump": 0.0, "detail": "High"})]),
     "Custom meshes": collections.OrderedDict([

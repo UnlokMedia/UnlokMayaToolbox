@@ -2174,8 +2174,13 @@
     `hair_round` (4-sided tubes; `_sc_tube_ribbon` turns them back into
     ribbons for Curves), `hair_lift` (`_hair_arch`); all 0 / off = the flat
     build unchanged. Preset "Close-up: settled dust (small props)" is
-    450k specks a square metre: a live edit past `DUST_WARN` specks raises
+    900k specks a square metre: a live edit past `DUST_WARN` specks raises
     ScatterTooBig (the moss guard), so a room pauses instead of hanging.
+    Dust uses at least `DUST_SPOTS` candidates (a smaller field scale on a
+    small prop): at `DEBRIS_FIELD_R` a 25 cm recorder got a few dozen, and
+    whole squares of it stayed bare. There (`self.small`) spots also spread
+    `DUST_WIDE` spacings, and a speck landing past an edge is dropped, not
+    snapped onto it. Rooms are untouched.
   - **Custom meshes** (same day: "select a bunch of meshes and either 'add
     all as separate' or 'add as one mesh' ... then scatter from those"):
     layer type `SC_CUSTOM`, debris kind 12, keys `meshes`, `mesh_*`.
