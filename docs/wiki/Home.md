@@ -59,7 +59,33 @@ Each layer is its own mesh. Click a layer in the panel's **Layers** list, or cli
 
 **If a scatter doesn't respond**, check that it hasn't been **baked**. Baking turns a scatter group into plain meshes. That is sometimes needed for more manual edits, and once baked it no longer has layers to edit.
 
-## 4. Guides for each tool
+## 4. Adding dust, or scattering your own meshes
+
+Both are layer types in **Modeling > Scatter**, and work like any other layer.
+
+![Dust, hairs and fibres on a cassette recorder](images/dust_hero.jpg)
+
+*Dust on a prop and the table around it. All the specks, hairs and fibres come from the tool. Rendered outside the toolbox, in Blender Cycles, with the hairs smoothed at render time.*
+
+**Dust, hairs and fibres**
+
+1. Select the mesh to put dust on.
+2. Set **First layer** to **Dust** and press **New Scatter Group from Selected**. For a scatter group you already have, use **Add Layer** and pick one of the **Dust** entries.
+3. Pick a preset: **Light dust** or **Dusty floor** for rooms, **Close-up: settled dust (small props)** for a hero prop like the one above.
+
+The [Dust page](Dust.md#example-a-dusty-prop-in-close-up) has the full recipe for this shot.
+
+**Your own meshes**
+
+Scatter anything you've modelled: stones, screws, litter, twigs.
+
+1. Select the surface, set **First layer** to **Custom meshes** and press **New Scatter Group from Selected**. Or use **Add Layer > Custom meshes (your own)** on a group you already have.
+2. The layer starts empty. Select your meshes and press **Add as Separate** (each one scatters on its own) or **Add as One** (they're copied together as one clump).
+3. Set how many with **Copies / m2**, then **Scale**, **Spin** and **Tilt** for variety.
+
+Your UVs and shaders are kept. Keep the original meshes in the scene (hidden is fine) until you **Bake**, and press **Regrow** if you edit them. More in [Scatter your own meshes](Dust.md#scatter-your-own-meshes).
+
+## 5. Guides for each tool
 
 - [Getting started](Getting-Started.md)
   - [Run it](Getting-Started.md#run-it-any-machine)
